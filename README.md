@@ -9,7 +9,7 @@
     <img alt="Dependencies" src="https://img.shields.io/badge/npm_dependencies-0-c6a96b?style=flat-square" />
   </p>
   <p>
-    <a href="https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest"><strong>下载 Windows 启动器</strong></a>
+    <a href="https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/download/v1.0.0/TJU_Gomoku_Arena_v1.0.0_Windows.zip"><strong>下载完整压缩包</strong></a>
     ·
     <a href="#快速开始">快速开始</a>
     ·
@@ -40,8 +40,10 @@
 ### 方式一：Windows 一键启动（推荐）
 
 1. 安装 [Node.js 22+](https://nodejs.org/) 与 MinGW-w64 `g++`，确保 `node`、`g++` 均可用。
-2. 下载或克隆**完整仓库**，不要只单独移动 `GomokuArena.exe`。
-3. 双击项目根目录的 **`GomokuArena.exe`**。
+2. 到 [Releases](https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest) 下载 **`TJU_Gomoku_Arena_v1.0.0_Windows.zip`**（约 4 MB，含启动器、服务端、网页与内置算法），解压到任意目录。
+3. 双击解压目录中的 **`GomokuArena.exe`**。
+
+> **不要只下载 `GomokuArena.exe`。** 它只是一个启动器，需要读取同目录的 `server.js`、`public/`、`examples/` 才能工作；单独移动会提示“未找到 server.js”。源码方式可 `git clone` 整个仓库，等效于压缩包内容。
 
 启动器会：
 
