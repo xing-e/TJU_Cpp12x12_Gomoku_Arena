@@ -47,7 +47,7 @@
       <div>
         <p class="eyebrow light">同济大学 · 五子棋程序设计大项目 · 2026</p>
         <h1>五子棋算法对战台</h1>
-        <p class="hero-description">让每一手选择有迹可循。真实运行 C++ 算法，<br class="desktop-only">在人机与机机对局中复盘、比较，再从关键局面重新出发。</p>
+        <p class="hero-description">让每一手选择有迹可循。真实运行 C++ 算法，<br class="desktop-only">在人机、机机与本地双人对局中复盘、比较，再从关键局面重新出发。</p>
       </div>
       <div class="rule-metrics" aria-label="作业关键规则">
         <div><strong>12 × 12</strong><span>自由五子棋</span></div>
@@ -106,8 +106,8 @@
               <div id="board-overlay" class="board-overlay">
                 <span class="overlay-grid-icon"><svg><use href="#i-grid"/></svg></span>
                 <h3>棋盘已经就绪</h3>
-                <p>导入算法，或直接与内置版本对局</p>
-                <button id="overlay-start" class="button button-primary">开始人机对局</button>
+                <p>选择双人对局、人机对局或算法对局</p>
+                <button id="overlay-start" class="button button-primary">开始对局</button>
               </div>
             </div>
             <div class="player-strip" id="black-player-strip"></div>
@@ -188,7 +188,7 @@
       <div class="history-summary" id="history-summary"></div>
       <div class="history-tools">
         <label class="search-box"><svg><use href="#i-search"/></svg><input id="history-search" type="search" placeholder="搜索对局、算法或对局编号"></label>
-        <select id="history-mode" aria-label="筛选模式"><option value="all">全部模式</option><option value="human">人机对局</option><option value="ai">算法对局</option></select>
+        <select id="history-mode" aria-label="筛选模式"><option value="all">全部模式</option><option value="human">人机对局</option><option value="ai">算法对局</option><option value="local">双人对局</option></select>
         <select id="history-result" aria-label="筛选结果"><option value="all">全部结果</option><option value="1">黑方胜</option><option value="2">白方胜</option><option value="0">和棋 / 未完</option></select>
       </div>
       <div id="history-list" class="history-list"></div>

@@ -552,8 +552,8 @@ function initializeMoves(game, rawMoves) {
 }
 
 function baseGame({ title, mode, black, white, moves, parentId = null, branchFrom = null }) {
-  if (!['human', 'ai'].includes(mode)) {
-    throw new HttpError(400, 'INVALID_MODE', "mode 必须是 'human' 或 'ai'。");
+  if (!['human', 'ai', 'local'].includes(mode)) {
+    throw new HttpError(400, 'INVALID_MODE', "mode 必须是 'human'、'ai' 或 'local'。");
   }
   const timestamp = now();
   const game = {
@@ -1150,7 +1150,7 @@ async function importGame(body) {
   const players = isObject(parsed.players) ? parsed.players : {};
   const black = importedPlayer(parsed.black || players.black, 1);
   const white = importedPlayer(parsed.white || players.white, 2);
-  const mode = ['human', 'ai'].includes(parsed.mode) ? parsed.mode : 'human';
+  const mode = ['human', 'ai', 'local'].includes(parsed.mode) ? parsed.mode : 'human';
   const filenameTitle = typeof body.filename === 'string' ? path.basename(body.filename).replace(/\.[^.]+$/, '') : '';
   const game = baseGame({
     title: parsed.title || filenameTitle || `导入对局 ${now().slice(0, 10)}`,

@@ -9,7 +9,7 @@
     <img alt="Dependencies" src="https://img.shields.io/badge/npm_dependencies-0-c6a96b?style=flat-square" />
   </p>
   <p>
-    <a href="https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/download/v1.0.0/TJU_Gomoku_Arena_v1.0.0_Windows.zip"><strong>下载完整压缩包</strong></a>
+    <a href="https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest/download/TJU_Gomoku_Arena_Windows.zip"><strong>下载完整压缩包</strong></a>
     ·
     <a href="#快速开始">快速开始</a>
     ·
@@ -28,6 +28,7 @@
 项目内置一份可运行的 C++17 算法 **DSsBrain**，同时支持导入任意符合协议的单文件 C++ 算法。服务端在本机调用 `g++` 真实编译并启动独立算法进程，不伪造落子结果。
 
 - **零 npm 依赖**：只需 Node.js 22+ 与支持 C++17 的 `g++`。
+- **三种对局模式**：人机对局、双算法对局，以及两名真人共用同一设备轮流落子的本地双人对局。
 - **真实算法对局**：人机对局、两个不同算法对局、同一算法自对弈。
 - **完整复盘**：逐手棋盘、耗时、累计时间、算法 DEBUG 事件。
 - **从任意手分支**：保留原局，替换算法或改为人机，再开一局。
@@ -40,7 +41,7 @@
 ### 方式一：Windows 一键启动（推荐）
 
 1. 安装 [Node.js 22+](https://nodejs.org/) 与 MinGW-w64 `g++`，确保 `node`、`g++` 均可用。
-2. 到 [Releases](https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest) 下载 **`TJU_Gomoku_Arena_v1.0.0_Windows.zip`**（约 4 MB，含启动器、服务端、网页与内置算法），解压到任意目录。
+2. 到 [Releases](https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest) 下载 **`TJU_Gomoku_Arena_Windows.zip`**（约 4 MB，含启动器、服务端、网页与内置算法），解压到任意目录。
 3. 双击解压目录中的 **`GomokuArena.exe`**。
 
 > **不要只下载 `GomokuArena.exe`。** 它只是一个启动器，需要读取同目录的 `server.js`、`public/`、`examples/` 才能工作；单独移动会提示“未找到 server.js”。源码方式可 `git clone` 整个仓库，等效于压缩包内容。
@@ -91,6 +92,13 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 3. 算法方默认使用内置 DSsBrain，也可以导入自己的 `.cpp`。
 4. 点击棋盘落子；算法应手后会显示坐标、单手耗时和累计耗时。
 
+### 双人对局
+
+1. 切换到“双人对局”，无需导入算法。
+2. 黑方先行，两位玩家在同一棋盘上轮流点击落子。
+3. 每手都会记录落子方、坐标与用时；终局自动判胜并保存到历史。
+4. 支持“当前行棋方认输”，也支持从任意一手创建双人残局继续。
+
 ### 算法对局
 
 1. 切换到“算法对局”。
@@ -116,7 +124,7 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 
 1. 在时间轴定位到想保留的第 N 手。
 2. 点击“从当前这一手创建分支”。
-3. 重新选择人机/算法、执子颜色或算法版本。
+3. 重新选择人机 / 算法 / 双人模式、执子颜色或算法版本。
 4. 新分支拥有独立 ID 与父子关系，父局完整保留。
 
 分支会在新算法进程中重放历史。由于协议没有“强制写入己方历史着法”的命令，算法必须能重现自己过去的选点；不一致会返回 `SYNC_MISMATCH`，不会在不一致的棋盘上继续。
@@ -172,7 +180,7 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 | GET | `/api/algorithms` | 算法列表，确保内置算法已编译 |
 | POST | `/api/algorithms` | 上传并编译 C++ |
 | GET | `/api/history` | 全部历史对局 |
-| POST | `/api/games` | 创建人机/算法对局 |
+| POST | `/api/games` | 创建人机 / 算法 / 双人对局 |
 | POST | `/api/games/import` | 导入 JSON 或文本日志 |
 | GET | `/api/games/:id` | 获取对局 |
 | GET | `/api/games/:id/export` | 导出对局 JSON |
@@ -194,6 +202,21 @@ curl -X POST "http://127.0.0.1:4173/api/games" \
     "white": {"type":"algorithm","algorithmId":"builtin-dssbrain"}
   }'
 ```
+
+创建本地双人对局示例：
+
+```bash
+curl -X POST "http://127.0.0.1:4173/api/games" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "本地双人对局",
+    "mode": "local",
+    "black": {"type":"human","name":"黑方玩家"},
+    "white": {"type":"human","name":"白方玩家"}
+  }'
+```
+
+之后双方都通过 `POST /api/games/:id/human` 落子，服务端按 `moves.length` 自动切换黑白。
 
 ## 项目结构
 
@@ -279,7 +302,9 @@ npm start       # 启动本地服务
 
 - DSsBrain 使用 `g++ -O2 -std=c++17` 编译成功。
 - 人机对局与双算法对局均产生真实算法进程和合法落子。
-- 历史记录为空，算法库仅保留 `builtin-dssbrain`。
+- 双人对局完成 9 手黑白交替、五连判胜、认输与分支续弈验证。
+- 历史记录、导出再导入、分支与删除均通过接口和磁盘持久化校验。
+- 发布包不包含任何本机历史对局，算法库仅保留 `builtin-dssbrain`。
 - Windows 启动器能启动服务、通过健康检查并打开网页。
 - 页面无 JavaScript 语法错误。
 

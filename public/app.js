@@ -110,6 +110,7 @@ function setBusy(value) {
   renderBoardMeta();
   renderPlayback();
   renderPlayers();
+  renderSetup();
 }
 
 function switchView(view) {
@@ -130,17 +131,20 @@ function modeSwitch(context, selected) {
   return `<div class="mode-switch" data-mode-context="${context}">
     <button class="mode-option ${selected === 'human' ? 'active' : ''}" data-mode="human" data-context="${context}">人机对局</button>
     <button class="mode-option ${selected === 'ai' ? 'active' : ''}" data-mode="ai" data-context="${context}">算法对局</button>
+    <button class="mode-option ${selected === 'local' ? 'active' : ''}" data-mode="local" data-context="${context}">双人对局</button>
   </div>`;
 }
 
+const MODE_LABEL = { human: '人机对局', ai: '算法对局', local: '双人对局' };
+
 function playerConfig(color, mode, humanColor, algo, context) {
-  const isHuman = mode === 'human' && humanColor === color;
+  const isHuman = mode === 'local' || (mode === 'human' && humanColor === color);
   return `<div class="player-config">
     <div class="player-config-title">
       <span class="player-color">${stone(color)}${COLOR_NAME[color]}</span>
-      <span class="player-type-tag">${isHuman ? 'HUMAN' : 'C++ ALGORITHM'}</span>
+      <span class="player-type-tag">${isHuman ? (mode === 'local' ? 'LOCAL HUMAN' : 'HUMAN') : 'C++ ALGORITHM'}</span>
     </div>
-    ${isHuman ? `<div class="form-label"><strong>本地人类玩家</strong><span>点击棋盘落子</span></div>` : `
+    ${isHuman ? `<div class="form-label"><strong>${mode === 'local' ? `本地玩家 · ${COLOR_NAME[color]}` : '本地人类玩家'}</strong><span>点击棋盘落子</span></div>` : `
       <select class="select" data-algo-select="${color}" data-context="${context}" aria-label="${COLOR_NAME[color]}算法">${algorithmOptions(algo)}</select>
       <button class="upload-inline" data-upload-slot="${context}-${color}">${icon('upload')}导入 ${COLOR_NAME[color]} C++ 文件</button>`}
   </div>`;
@@ -153,17 +157,22 @@ function renderSetup() {
       <option value="1" ${state.setupHumanColor === 1 ? 'selected' : ''}>执黑 · 我先落子</option>
       <option value="2" ${state.setupHumanColor === 2 ? 'selected' : ''}>执白 · 算法先落子</option>
     </select>
+  </div>` : state.setupMode === 'local' ? `<div class="form-section local-hint">
+    <label class="form-label"><strong>两位玩家 · 同一设备</strong><span>黑方先行</span></label>
+    <p>双方轮流点击棋盘落子，无需导入算法；每一步都会记录耗时并自动保存。</p>
   </div>` : '';
   const activeHumanGame = state.game?.status === 'playing' && [state.game.black, state.game.white].some(p => p.type === 'human');
+  const startLabel = state.setupMode === 'local' ? '开始双人对局' : state.setupMode === 'human' ? '开始人机对局' : '开始算法对局';
+  const needsAlgorithm = state.setupMode !== 'local';
   $('#setup-content').innerHTML = `
     ${modeSwitch('setup', state.setupMode)}
     ${humanSelector}
     ${playerConfig(1, state.setupMode, state.setupHumanColor, state.setupAlgo[1], 'setup')}
     ${playerConfig(2, state.setupMode, state.setupHumanColor, state.setupAlgo[2], 'setup')}
     <div class="setup-actions">
-      <button id="start-game" class="button button-primary button-full" ${state.busy || !state.algorithms.length ? 'disabled' : ''}>${icon('play')}${state.setupMode === 'human' ? '开始人机对局' : '开始算法对局'}</button>
+      <button id="start-game" class="button button-primary button-full" ${state.busy || (needsAlgorithm && !state.algorithms.length) ? 'disabled' : ''}>${icon('play')}${startLabel}</button>
       ${state.setupMode === 'ai' ? `<button id="swap-algorithms" class="button button-ghost button-small button-full mirror-button">${icon('swap')}交换双方算法版本</button>` : ''}
-      ${activeHumanGame ? `<button id="resign-game" class="button button-ghost button-small button-full">当前人类方认输</button>` : ''}
+      ${activeHumanGame ? `<button id="resign-game" class="button button-ghost button-small button-full">${state.setupMode === 'local' || state.game?.mode === 'local' ? '当前行棋方认输' : '当前人类方认输'}</button>` : ''}
     </div>
     <p class="setup-footnote">C++17 · 自动判胜 · 全程保存</p>`;
 }
@@ -205,7 +214,7 @@ function renderBoardMeta() {
       ? `${REASONS[game.resultReason] || game.resultReason || '对局结束'} · 共 ${game.moves.length} 手`
       : game.status === 'error'
         ? game.error?.message || '可从历史局面创建分支'
-        : `${game.mode === 'human' ? '人机对局' : '算法对局'} · 第 ${game.moves.length + 1} 手 · ${currentPlayer()?.type === 'human' ? '等待人类落子' : '等待算法落子'}`;
+        : `${MODE_LABEL[game.mode] || '对局'} · 第 ${game.moves.length + 1} 手 · ${currentPlayer()?.type === 'human' ? (game.mode === 'local' ? `等待${COLOR_NAME[currentColor(game)]}落子` : '等待人类落子') : '等待算法落子'}`;
   $('#game-subtitle').textContent = detail;
   $('#game-subtitle').title = detail;
 }
@@ -421,15 +430,20 @@ async function startNewGame() {
   if (state.busy) return;
   setBusy(true);
   try {
+    const isLocal = state.setupMode === 'local';
     const body = {
       mode: state.setupMode,
-      title: state.setupMode === 'human' ? '人机算法实验' : `${algoName(state.setupAlgo[1])} vs ${algoName(state.setupAlgo[2])}`,
-      black: state.setupMode === 'human' && state.setupHumanColor === 1 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.setupAlgo[1] },
-      white: state.setupMode === 'human' && state.setupHumanColor === 2 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.setupAlgo[2] }
+      title: isLocal ? '本地双人对局' : state.setupMode === 'human' ? '人机算法实验' : `${algoName(state.setupAlgo[1])} vs ${algoName(state.setupAlgo[2])}`,
+      black: isLocal || (state.setupMode === 'human' && state.setupHumanColor === 1)
+        ? { type: 'human', name: isLocal ? '黑方玩家' : '人类玩家' }
+        : { type: 'algorithm', algorithmId: state.setupAlgo[1] },
+      white: isLocal || (state.setupMode === 'human' && state.setupHumanColor === 2)
+        ? { type: 'human', name: isLocal ? '白方玩家' : '人类玩家' }
+        : { type: 'algorithm', algorithmId: state.setupAlgo[2] }
     };
     const { game } = await api('/api/games', { method: 'POST', body: JSON.stringify(body) });
     setGame(game, 0);
-    toast('对局已创建，默认四子开局已载入。');
+    toast(isLocal ? '双人对局已创建，黑方先行。' : '对局已创建，默认四子开局已载入。');
     if (state.setupMode === 'ai') {
       state.auto = true; renderPlayback(); scheduleAuto(350);
     } else if (currentPlayer()?.type === 'algorithm') {
@@ -540,7 +554,7 @@ function openBranch(cursor = state.cursor) {
   if (!state.game) return;
   stopAuto(); stopReplay();
   state.branchCursor = Math.max(0, Math.min(cursor, state.game.moves.length));
-  state.branchMode = state.game.mode === 'ai' ? 'ai' : 'human';
+  state.branchMode = ['ai', 'local'].includes(state.game.mode) ? state.game.mode : 'human';
   state.branchHumanColor = state.game.black.type === 'human' ? 1 : state.game.white.type === 'human' ? 2 : 1;
   state.branchAlgo = {
     1: state.game.black.algorithmId || state.setupAlgo[1] || 'builtin-dssbrain',
@@ -559,9 +573,9 @@ function renderBranch() {
   $('#branch-cursor').value = state.branchCursor;
   $('#branch-cursor-label').textContent = move ? `第 ${state.branchCursor} 手 (${move.row},${move.col})` : '初始四子';
   $('#branch-setup').innerHTML = `${modeSwitch('branch', state.branchMode)}
-    ${state.branchMode === 'human' ? `<div class="form-section"><label class="form-label"><strong>人类执子</strong></label><select id="branch-human-color" class="select"><option value="1" ${state.branchHumanColor === 1 ? 'selected' : ''}>人类执黑</option><option value="2" ${state.branchHumanColor === 2 ? 'selected' : ''}>人类执白</option></select></div>` : ''}
+    ${state.branchMode === 'human' ? `<div class="form-section"><label class="form-label"><strong>人类执子</strong></label><select id="branch-human-color" class="select"><option value="1" ${state.branchHumanColor === 1 ? 'selected' : ''}>人类执黑</option><option value="2" ${state.branchHumanColor === 2 ? 'selected' : ''}>人类执白</option></select></div>` : state.branchMode === 'local' ? `<p class="setup-footnote">两位玩家本地轮流落子，从第 ${state.branchCursor} 手继续。</p>` : ''}
     <div class="branch-player-grid">${playerConfig(1, state.branchMode, state.branchHumanColor, state.branchAlgo[1], 'branch')}${playerConfig(2, state.branchMode, state.branchHumanColor, state.branchAlgo[2], 'branch')}</div>
-    <p class="setup-footnote">将逐手校验 C++ 内部棋盘；无法复现时不会继续。</p>`;
+    <p class="setup-footnote">${state.branchMode === 'local' ? '分支对局与原对局独立保存，可随时复盘。' : '将逐手校验 C++ 内部棋盘；无法复现时不会继续。'}</p>`;
 }
 
 async function confirmBranch() {
@@ -569,11 +583,16 @@ async function confirmBranch() {
   const button = $('#confirm-branch');
   button.disabled = true; button.innerHTML = '<span class="loading-spinner"></span>正在同步棋盘';
   try {
+    const isLocal = state.branchMode === 'local';
     const body = {
       cursor: state.branchCursor, mode: state.branchMode,
       title: `${state.game.title} · 第${state.branchCursor}手分支`,
-      black: state.branchMode === 'human' && state.branchHumanColor === 1 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.branchAlgo[1] },
-      white: state.branchMode === 'human' && state.branchHumanColor === 2 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.branchAlgo[2] }
+      black: isLocal || (state.branchMode === 'human' && state.branchHumanColor === 1)
+        ? { type: 'human', name: isLocal ? '黑方玩家' : '人类玩家' }
+        : { type: 'algorithm', algorithmId: state.branchAlgo[1] },
+      white: isLocal || (state.branchMode === 'human' && state.branchHumanColor === 2)
+        ? { type: 'human', name: isLocal ? '白方玩家' : '人类玩家' }
+        : { type: 'algorithm', algorithmId: state.branchAlgo[2] }
     };
     const { game } = await api(`/api/games/${state.game.id}/branch`, { method: 'POST', body: JSON.stringify(body) });
     closeModal(); setGame(game, game.moves.length);
@@ -687,7 +706,8 @@ function renderHistory() {
   const completed = games.filter(g => g.status === 'finished');
   const totalMoves = games.reduce((sum, g) => sum + g.moves.length, 0);
   $('#history-summary').innerHTML = [
-    ['全部对局', games.length], ['算法对局', games.filter(g => g.mode === 'ai').length],
+    ['全部对局', games.length], ['人机对局', games.filter(g => g.mode === 'human').length],
+    ['算法对局', games.filter(g => g.mode === 'ai').length], ['双人对局', games.filter(g => g.mode === 'local').length],
     ['已完成', completed.length], ['累计记录着法', totalMoves]
   ].map(([label, value]) => `<div class="summary-card"><small>${label}</small><strong>${value}</strong></div>`).join('');
   const query = $('#history-search').value.trim().toLowerCase();
@@ -697,7 +717,7 @@ function renderHistory() {
     return (!query || text.includes(query)) && (mode === 'all' || game.mode === mode) && (result === 'all' || String(game.winner) === result);
   });
   $('#history-list').innerHTML = filtered.length ? `<div class="history-header"><span>对局</span><span>双方</span><span>结果</span><span>手数</span><span>更新时间</span><span></span></div>${filtered.map(game => `<div class="history-row">
-    <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${escapeHtml(game.id.slice(0, 13))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
+    <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${MODE_LABEL[game.mode] || '对局'} · ${escapeHtml(game.id.slice(0, 13))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
     <div class="history-players"><span>黑 · ${escapeHtml(game.black.name)}</span><span>白 · ${escapeHtml(game.white.name)}</span></div>
     ${resultLabel(game)}<span>${game.moves.length} 手</span><span class="history-date">${formatDate(game.updatedAt)}</span>
     <div class="history-actions"><button class="button button-outline button-small" data-replay-id="${game.id}">${icon('history')}复盘</button><button class="button button-ghost button-small" data-endgame-id="${game.id}">${icon('branch')}残局</button><button class="icon-button history-delete" data-delete-id="${game.id}" title="删除此历史对局" aria-label="删除对局 ${escapeHtml(game.title)}">${icon('trash')}</button></div>
@@ -773,7 +793,7 @@ function bindEvents() {
   });
   document.addEventListener('click', event => {
     if (event.target.closest('#start-game')) startNewGame();
-    if (event.target.closest('#overlay-start')) { state.setupMode = 'human'; renderSetup(); startNewGame(); }
+    if (event.target.closest('#overlay-start')) { startNewGame(); }
     if (event.target.closest('#swap-algorithms')) { [state.setupAlgo[1], state.setupAlgo[2]] = [state.setupAlgo[2], state.setupAlgo[1]]; renderSetup(); }
     if (event.target.closest('#reset-setup')) { stopAuto(); state.setupMode = 'human'; state.setupHumanColor = 1; state.setupAlgo = { 1: state.algorithms[0]?.id || '', 2: state.algorithms[0]?.id || '' }; renderSetup(); }
     if (event.target.closest('#resign-game')) resignHuman();
@@ -826,7 +846,9 @@ function bindEvents() {
 
 async function resignHuman() {
   if (!state.game || state.game.status !== 'playing') return;
-  const color = state.game.black.type === 'human' ? 1 : 2;
+  const turn = currentColor(state.game);
+  const turnPlayer = currentPlayer(state.game, turn);
+  const color = turnPlayer?.type === 'human' ? turn : state.game.black.type === 'human' ? 1 : 2;
   if (!window.confirm(`确认以${COLOR_NAME[color]}身份认输？原对局会保留。`)) return;
   try {
     const { game } = await api(`/api/games/${state.game.id}/resign`, { method: 'POST', body: JSON.stringify({ color }) });

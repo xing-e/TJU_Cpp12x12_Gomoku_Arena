@@ -169,7 +169,7 @@ BASE='http://127.0.0.1:4173'
 - 算法玩家必须提供非空字符串 `algorithmId`。
 - `name` 可选，最长保留 100 个字符；默认使用算法名，或“人类黑方”/“人类白方”。
 
-`mode = "human"` 在前端表示人机对局，`mode = "ai"` 表示算法对局，但服务端只验证 `mode` 枚举，**不会强制双方类型必须与 mode 一致**；调用方应正确配置 `black` 和 `white`。
+`mode = "human"` 表示人机对局，`mode = "ai"` 表示算法对局，`mode = "local"` 表示两名真人共用同一设备轮流落子的本地双人对局。服务端只验证 `mode` 枚举，**不会强制双方类型必须与 mode 一致**；调用方应正确配置 `black` 和 `white`。
 
 ### 3.3 `Game`
 
@@ -226,7 +226,7 @@ BASE='http://127.0.0.1:4173'
 |---|---|---|
 | `id` | string UUID | 对局 ID |
 | `title` | string | 标题，创建时最多保留 160 字符 |
-| `mode` | `human` / `ai` | 前端对局模式标签 |
+| `mode` | `human` / `ai` / `local` | 对局模式：人机、算法对局、本地双人 |
 | `status` | `playing` / `finished` / `error` | 进行中、正常结束、异常中断 |
 | `winner` | `0` / `1` / `2` | 未分胜负或和棋为 0，黑为 1，白为 2 |
 | `resultReason` | string / null | 结果原因 |
@@ -421,7 +421,7 @@ curl -X POST "$BASE/api/algorithms" \
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `mode` | 是 | `human` 或 `ai` |
+| `mode` | 是 | `human`（人机）、`ai`（算法对局）或 `local`（本地双人） |
 | `black`, `white` | 是 | `Player` 对象 |
 | `title` | 否 | 默认“五子棋对局 YYYY-MM-DD”，最多 160 字符 |
 | `moves` | 否，高级用途 | 动态着法数组，默认 `[]`；按第 3.4 节校验 |
@@ -485,8 +485,9 @@ curl "$BASE/api/history"
 
 - 仅当 `status = "playing"`、初始化已结束且当前回合玩家类型为 `human` 时可用。
 - 当前颜色由 `moves.length % 2 + 1` 决定，请求不能自行指定颜色。
+- `mode = "local"` 时双方都是人类，黑白双方都调用同一个接口，服务端按手数自动切换。
 - 坐标必须是整数、在 `0..11` 且为空点。
-- 落子后自动判胜/和棋，并向对手算法发送 `PLACE`；响应为更新后的完整对局。
+- 落子后自动判胜/和棋，并向对手算法发送 `PLACE`；本地双人没有算法进程，不会发送 `PLACE`。
 
 响应 200 `{ "game": Game }`。
 
@@ -558,7 +559,7 @@ curl -X POST "$BASE/api/games/$GAME_ID/resign" \
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `cursor` | 是 | 整数，范围 `0..原局 moves.length` |
-| `mode` | 是 | `human` 或 `ai` |
+| `mode` | 是 | `human`（人机）、`ai`（算法对局）或 `local`（本地双人） |
 | `black`, `white` | 是 | 新分支双方 `Player`，可与父局不同 |
 | `title` | 否 | 默认 `<父局标题> - 分支 <cursor>` |
 
@@ -661,7 +662,7 @@ curl -X POST "$BASE/api/games/$GAME_ID/branch" \
 - `moves` 必须存在且通过第 3.4 节校验。
 - 顶层 `black`/`white` 优先于 `players.black`/`players.white`。
 - 导入玩家缺省为 `human`，名称为“导入黑方”/“导入白方”；算法玩家的 `algorithmId` 可缺失并转为空字符串，但之后创建分支时应选择有效算法。
-- `mode` 仅接受 `human`/`ai`，否则默认 `human`。
+- `mode` 仅接受 `human`/`ai`/`local`，否则默认 `human`。
 - `title` 缺省时使用 `filename` 的 basename（去掉最后一个扩展名），再缺省为“导入对局 YYYY-MM-DD”。
 - `status` 可为 `playing`/`finished`/`error`；缺省为 **`finished`**，即使导入着法本身尚未终局。
 - `winner` 仅接受数字 `0`/`1`/`2`；缺省使用动态着法推导结果。
