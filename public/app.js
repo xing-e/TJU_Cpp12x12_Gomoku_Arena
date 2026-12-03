@@ -1,0 +1,851 @@
+'use strict';
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const INITIAL = [
+  { row: 5, col: 6, color: 1 }, { row: 6, col: 5, color: 1 },
+  { row: 5, col: 5, color: 2 }, { row: 6, col: 6, color: 2 }
+];
+const COLOR_NAME = { 1: '黑方', 2: '白方' };
+const REASONS = {
+  five_in_a_row: '五连获胜', draw: '满盘和棋', resigned: '一方认输', imported: '导入对局',
+  server_restarted: '服务重启，可创建分支续弈', timeout: '超时应判负', illegal_move: '非法落子'
+};
+
+const state = {
+  view: 'arena', algorithms: [], history: [], game: null, cursor: 0, insightTab: 'moves',
+  setupMode: 'human', setupHumanColor: 1,
+  setupAlgo: { 1: 'builtin-dssbrain', 2: 'builtin-dssbrain' },
+  branchMode: 'human', branchHumanColor: 1, branchCursor: 0,
+  branchAlgo: { 1: 'builtin-dssbrain', 2: 'builtin-dssbrain' },
+  busy: false, auto: false, replayPlaying: false, uploadSlot: null, logFilename: 'pasted-log.txt',
+  autoTimer: null, replayTimer: null, hover: null, boardSize: 0
+};
+
+const canvas = $('#gomoku-board');
+const ctx = canvas.getContext('2d');
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
+}
+
+function stone(color, className = '') {
+  return `<i class="stone-dot ${color === 1 ? 'black' : 'white'} ${className}"></i>`;
+}
+
+function algoName(id) {
+  return state.algorithms.find(item => item.id === id)?.name || id || '未指定算法';
+}
+
+function playerName(game, color) {
+  return color === 1 ? game?.black?.name || '黑方' : game?.white?.name || '白方';
+}
+
+function currentColor(game = state.game) {
+  return game ? game.moves.length % 2 + 1 : 1;
+}
+
+function currentPlayer(game = state.game, color = currentColor(game)) {
+  return color === 1 ? game?.black : game?.white;
+}
+
+function isLatest() {
+  return !state.game || state.cursor === state.game.moves.length;
+}
+
+function isImportedGame(game = state.game) {
+  return Boolean(game?.events?.some(event => event.type === 'imported'));
+}
+
+function canPlayLive(game = state.game) {
+  return Boolean(game && !isImportedGame(game));
+}
+
+function formatMs(value) {
+  const ms = Number(value || 0);
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(ms >= 10000 ? 1 : 2)} s`;
+}
+
+function formatBytes(value) {
+  const bytes = Number(value || 0);
+  return bytes > 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+}
+
+function formatDate(value, withTime = true) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit', day: '2-digit', ...(withTime ? { hour: '2-digit', minute: '2-digit', hour12: false } : {})
+  }).format(date).replaceAll('/', '-');
+}
+
+function toast(message, type = 'info', duration = 3600) {
+  const node = document.createElement('div');
+  node.className = `toast ${type === 'error' ? 'error' : ''}`;
+  node.textContent = message;
+  $('#toast-stack').append(node);
+  setTimeout(() => node.remove(), duration);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) }
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error?.message || `请求失败 (${response.status})`);
+    error.code = data.error?.code;
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+function setBusy(value) {
+  state.busy = value;
+  renderBoardMeta();
+  renderPlayback();
+  renderPlayers();
+}
+
+function switchView(view) {
+  state.view = view;
+  $$('.app-view').forEach(node => node.classList.toggle('active', node.id === `view-${view}`));
+  $$('.nav-tab').forEach(node => node.classList.toggle('active', node.dataset.view === view));
+  if (view === 'history') loadHistory();
+  if (view === 'algorithms') renderAlgorithms();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function algorithmOptions(selected) {
+  if (!state.algorithms.length) return '<option value="">正在准备内置算法…</option>';
+  return state.algorithms.map(item => `<option value="${escapeHtml(item.id)}" ${item.id === selected ? 'selected' : ''}>${escapeHtml(item.name)}${item.builtIn ? ' · 内置' : ''}</option>`).join('');
+}
+
+function modeSwitch(context, selected) {
+  return `<div class="mode-switch" data-mode-context="${context}">
+    <button class="mode-option ${selected === 'human' ? 'active' : ''}" data-mode="human" data-context="${context}">人机对局</button>
+    <button class="mode-option ${selected === 'ai' ? 'active' : ''}" data-mode="ai" data-context="${context}">算法对局</button>
+  </div>`;
+}
+
+function playerConfig(color, mode, humanColor, algo, context) {
+  const isHuman = mode === 'human' && humanColor === color;
+  return `<div class="player-config">
+    <div class="player-config-title">
+      <span class="player-color">${stone(color)}${COLOR_NAME[color]}</span>
+      <span class="player-type-tag">${isHuman ? 'HUMAN' : 'C++ ALGORITHM'}</span>
+    </div>
+    ${isHuman ? `<div class="form-label"><strong>本地人类玩家</strong><span>点击棋盘落子</span></div>` : `
+      <select class="select" data-algo-select="${color}" data-context="${context}" aria-label="${COLOR_NAME[color]}算法">${algorithmOptions(algo)}</select>
+      <button class="upload-inline" data-upload-slot="${context}-${color}">${icon('upload')}导入 ${COLOR_NAME[color]} C++ 文件</button>`}
+  </div>`;
+}
+
+function renderSetup() {
+  const humanSelector = state.setupMode === 'human' ? `<div class="form-section">
+    <label class="form-label" for="human-color"><strong>我的执子</strong><span>黑方先行</span></label>
+    <select id="human-color" class="select">
+      <option value="1" ${state.setupHumanColor === 1 ? 'selected' : ''}>执黑 · 我先落子</option>
+      <option value="2" ${state.setupHumanColor === 2 ? 'selected' : ''}>执白 · 算法先落子</option>
+    </select>
+  </div>` : '';
+  const activeHumanGame = state.game?.status === 'playing' && [state.game.black, state.game.white].some(p => p.type === 'human');
+  $('#setup-content').innerHTML = `
+    ${modeSwitch('setup', state.setupMode)}
+    ${humanSelector}
+    ${playerConfig(1, state.setupMode, state.setupHumanColor, state.setupAlgo[1], 'setup')}
+    ${playerConfig(2, state.setupMode, state.setupHumanColor, state.setupAlgo[2], 'setup')}
+    <div class="setup-actions">
+      <button id="start-game" class="button button-primary button-full" ${state.busy || !state.algorithms.length ? 'disabled' : ''}>${icon('play')}${state.setupMode === 'human' ? '开始人机对局' : '开始算法对局'}</button>
+      ${state.setupMode === 'ai' ? `<button id="swap-algorithms" class="button button-ghost button-small button-full mirror-button">${icon('swap')}交换双方算法版本</button>` : ''}
+      ${activeHumanGame ? `<button id="resign-game" class="button button-ghost button-small button-full">当前人类方认输</button>` : ''}
+    </div>
+    <p class="setup-footnote">C++17 · 自动判胜 · 全程保存</p>`;
+}
+
+function renderBoardMeta() {
+  const game = state.game;
+  $('#export-game').disabled = !game;
+  $('#open-branch').disabled = !game || !game.moves;
+  $('#branch-current').disabled = !game;
+  $('#board-overlay').classList.toggle('hidden', Boolean(game));
+  $('#board-card').classList.toggle('empty-board', !game);
+  if (!game) {
+    $('#game-title').textContent = '自由对局';
+    $('#game-subtitle').textContent = '选择模式与算法，开始一场可复盘的实验';
+    $('#game-status-badge').className = 'status-badge waiting';
+    $('#game-status-badge').textContent = '等待开始';
+    return;
+  }
+  $('#game-title').textContent = game.title || '未命名对局';
+  $('#game-title').title = game.title || '';
+  const badge = $('#game-status-badge');
+  let statusText = '';
+  if (game.status === 'playing') {
+    const color = currentColor(game);
+    const player = currentPlayer(game, color);
+    statusText = state.busy ? `${COLOR_NAME[color]}计算中` : isLatest() ? `轮到${COLOR_NAME[color]}` : '复盘查看中';
+    badge.className = 'status-badge live';
+  } else if (game.status === 'finished') {
+    statusText = game.winner ? `${COLOR_NAME[game.winner]}胜` : '和棋';
+    badge.className = 'status-badge finished';
+  } else {
+    statusText = '对局中断';
+    badge.className = 'status-badge error';
+  }
+  badge.textContent = statusText;
+  const detail = isImportedGame(game)
+    ? `导入复盘 · 共 ${game.moves.length} 手 · 选择一手后点击“残局续弈”`
+    : game.status === 'finished'
+      ? `${REASONS[game.resultReason] || game.resultReason || '对局结束'} · 共 ${game.moves.length} 手`
+      : game.status === 'error'
+        ? game.error?.message || '可从历史局面创建分支'
+        : `${game.mode === 'human' ? '人机对局' : '算法对局'} · 第 ${game.moves.length + 1} 手 · ${currentPlayer()?.type === 'human' ? '等待人类落子' : '等待算法落子'}`;
+  $('#game-subtitle').textContent = detail;
+  $('#game-subtitle').title = detail;
+}
+
+function renderPlayers() {
+  const game = state.game;
+  for (const color of [1, 2]) {
+    const target = color === 1 ? $('#black-player-strip') : $('#white-player-strip');
+    const player = color === 1 ? game?.black : game?.white;
+    const stats = game?.stats?.[color === 1 ? 'black' : 'white'];
+    const active = game?.status === 'playing' && currentColor(game) === color && isLatest();
+    target.innerHTML = `<div class="player-main">${stone(color)}<span class="player-name">${escapeHtml(player?.name || (color === 1 ? '黑方' : '白方'))}</span><span class="player-meta">${player ? (player.type === 'human' ? '人类' : 'C++') : '等待加入'}</span></div>
+      ${active ? `<span class="thinking">${state.busy ? '正在计算' : player?.type === 'human' ? '等待落子' : '准备落子'}</span>` : `<span class="player-meta">${stats ? `${stats.moves} 手 · ${formatMs(stats.totalMs)}` : '0 手'}</span>`}`;
+  }
+}
+
+function renderPlayback() {
+  const game = state.game;
+  const count = game?.moves.length || 0;
+  const hasGame = Boolean(game);
+  $('#replay-first').disabled = !hasGame || state.cursor === 0;
+  $('#replay-prev').disabled = !hasGame || state.cursor === 0;
+  $('#replay-next').disabled = !hasGame || state.cursor === count;
+  $('#replay-last').disabled = !hasGame || state.cursor === count;
+  $('#replay-play').disabled = !hasGame || count === 0;
+  $('#replay-play').innerHTML = icon(state.replayPlaying ? 'pause' : 'play');
+  $('#replay-play').title = state.replayPlaying ? '暂停复盘' : '自动复盘';
+  const timeline = $('#timeline');
+  timeline.disabled = !hasGame;
+  timeline.max = count;
+  timeline.value = state.cursor;
+  $('#timeline-label').textContent = `${state.cursor} / ${count} 手`;
+  $('#branch-hint').classList.toggle('hidden', !hasGame || isLatest());
+  const canTurn = hasGame && canPlayLive(game) && game.status === 'playing' && currentPlayer()?.type === 'algorithm' && !state.busy;
+  $('#step-ai').disabled = !canTurn;
+  $('#auto-ai').disabled = !canTurn && !state.auto;
+  $('#auto-ai').innerHTML = icon(state.auto ? 'pause' : 'play') + (state.auto ? '暂停对局' : '连续对局');
+  canvas.classList.toggle('can-play', Boolean(hasGame && canPlayLive(game) && game.status === 'playing' && isLatest() && currentPlayer()?.type === 'human' && !state.busy));
+}
+
+function renderInsight() {
+  const game = state.game;
+  const moves = game?.moves || [];
+  $('#move-counter').textContent = `${state.cursor} 手`;
+  if (!game) {
+    $('#move-insight').className = 'move-insight empty-state-compact';
+    $('#move-insight').innerHTML = `<span class="mini-board-icon">${icon('more')}</span><p>落子后，这里会展示坐标、来源与耗时。</p>`;
+  } else if (state.cursor === 0) {
+    $('#move-insight').className = 'move-insight';
+    $('#move-insight').innerHTML = `<div class="initial-card"><strong>作业指定 · 初始四子</strong><p>黑 (5,6)、(6,5)<br>白 (5,5)、(6,6)<br>接下来由黑方落第 1 手。</p></div>`;
+  } else {
+    const move = moves[state.cursor - 1];
+    $('#move-insight').className = 'move-insight';
+    $('#move-insight').innerHTML = `<div class="current-move-card">
+      <div class="move-place">${stone(move.color)}<div><strong>(${move.row}, ${move.col})</strong><small>第 ${state.cursor} 手 · ${move.source === 'human' ? '人类落子' : move.source === 'algorithm' ? '算法落子' : '日志导入'}</small></div></div>
+      <div class="move-time"><strong>${formatMs(move.elapsedMs)}</strong><small>单手耗时</small></div>
+    </div>`;
+  }
+  const stats = game?.stats;
+  $('#side-stats').innerHTML = [1, 2].map(color => {
+    const side = stats?.[color === 1 ? 'black' : 'white'] || { totalMs: 0, maxElapsedMs: 0, moves: 0 };
+    return `<div class="side-stat"><div class="side-stat-title">${stone(color)}${COLOR_NAME[color]}</div><strong>${formatMs(side.totalMs)}</strong><small>最长 ${formatMs(side.maxElapsedMs)} · ${side.moves} 手</small><div class="time-budget"><i style="width:${Math.min(100, side.totalMs / 900)}%"></i></div></div>`;
+  }).join('');
+  $$('.insight-tab').forEach(button => button.classList.toggle('active', button.dataset.insightTab === state.insightTab));
+  $('#move-list-caption').textContent = state.insightTab === 'moves' ? '坐标 / 耗时' : '时间 / 详情';
+  if (state.insightTab === 'moves') {
+    $('#move-list').innerHTML = moves.length ? moves.map((move, index) => `<div class="move-row ${state.cursor === index + 1 ? 'active' : ''}" data-move-index="${index + 1}">
+      <span class="move-number">${index + 1}</span><span class="move-coordinate">${stone(move.color)}(${move.row}, ${move.col})</span><span class="move-elapsed">${move.source === 'import' ? '导入' : formatMs(move.elapsedMs)}</span><button class="move-branch" data-branch-index="${index + 1}" title="从这一手创建分支">${icon('branch')}</button>
+    </div>`).join('') : '<div class="list-empty">暂无动态着法</div>';
+  } else {
+    const labels = { created: '创建对局', branched: '创建分支', imported: '导入日志', algorithmDebug: '算法 DEBUG', finished: '对局结束', error: '异常', resigned: '认输' };
+    const events = (game?.events || []).filter(event => event.type !== 'move').slice().reverse();
+    $('#move-list').innerHTML = events.length ? events.map(event => `<div class="event-row"><span class="event-dot ${event.type === 'algorithmDebug' ? 'debug' : ''}"></span><div><strong>${escapeHtml(labels[event.type] || event.type)}${event.color ? ` · ${COLOR_NAME[event.color]}` : ''}</strong><p>${escapeHtml(event.message || (event.type === 'branched' ? `从第 ${event.branchFrom} 手创建` : event.filename || '已记录到对局日志'))}</p></div><time>${formatDate(event.at)}</time></div>`).join('') : '<div class="list-empty">暂无事件或 DEBUG 输出</div>';
+  }
+  renderBoardMeta();
+  renderPlayback();
+  renderPlayers();
+}
+
+function renderAll() {
+  renderSetup();
+  renderInsight();
+  drawBoard();
+}
+
+function setGame(game, cursor = game.moves.length) {
+  stopAuto();
+  stopReplay();
+  state.game = game;
+  state.cursor = Math.max(0, Math.min(cursor, game.moves.length));
+  state.hover = null;
+  renderAll();
+}
+
+function visibleStones() {
+  const stones = INITIAL.map(item => ({ ...item, initial: true }));
+  if (state.game) stones.push(...state.game.moves.slice(0, state.cursor).map((move, index) => ({ ...move, number: index + 1 })));
+  return stones;
+}
+
+function boardFromVisible() {
+  const board = Array.from({ length: 12 }, () => Array(12).fill(0));
+  for (const move of visibleStones()) board[move.row][move.col] = move.color;
+  return board;
+}
+
+function winningSegment(board, move) {
+  if (!move) return null;
+  for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+    const cells = [{ row: move.row, col: move.col }];
+    for (const sign of [-1, 1]) {
+      let row = move.row + dr * sign, col = move.col + dc * sign;
+      while (row >= 0 && row < 12 && col >= 0 && col < 12 && board[row][col] === move.color) {
+        cells.push({ row, col }); row += dr * sign; col += dc * sign;
+      }
+    }
+    if (cells.length >= 5) return cells;
+  }
+  return null;
+}
+
+function drawBoard() {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width) return;
+  const dpr = window.devicePixelRatio || 1;
+  const size = Math.round(rect.width);
+  if (canvas.width !== Math.round(size * dpr) || canvas.height !== Math.round(size * dpr)) {
+    canvas.width = Math.round(size * dpr); canvas.height = Math.round(size * dpr);
+  }
+  state.boardSize = size;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+  const background = ctx.createLinearGradient(0, 0, size, size);
+  background.addColorStop(0, '#eee9d9'); background.addColorStop(1, '#e4deca');
+  ctx.fillStyle = background; ctx.fillRect(0, 0, size, size);
+  const pad = size * .063;
+  const cell = (size - pad * 2) / 11;
+  const point = (row, col) => ({ x: pad + col * cell, y: pad + row * cell });
+  ctx.strokeStyle = '#989682'; ctx.lineWidth = Math.max(.55, size / 900);
+  ctx.beginPath();
+  for (let index = 0; index < 12; index++) {
+    const a = point(index, 0), b = point(index, 11), c = point(0, index), d = point(11, index);
+    ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y);
+  }
+  ctx.stroke();
+  ctx.fillStyle = '#777c70'; ctx.font = `${Math.max(8, size * .014)}px ${getComputedStyle(document.body).fontFamily}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let index = 0; index < 12; index++) {
+    const top = point(0, index), left = point(index, 0);
+    ctx.fillText(String(index), top.x, pad * .38);
+    ctx.fillText(String(index), pad * .34, left.y);
+    ctx.fillText(String(index), top.x, size - pad * .35);
+    ctx.fillText(String(index), size - pad * .34, left.y);
+  }
+  ctx.fillStyle = '#8c8b78';
+  for (const [row, col] of [[2, 2], [2, 9], [9, 2], [9, 9]]) {
+    const p = point(row, col); ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.6, size * .003), 0, Math.PI * 2); ctx.fill();
+  }
+  const stones = visibleStones();
+  const board = boardFromVisible();
+  const last = stones.at(-1);
+  const winning = state.game?.status === 'finished' && state.game.winner && isLatest() ? winningSegment(board, last) : null;
+  const winKeys = new Set((winning || []).map(p => `${p.row},${p.col}`));
+  for (const move of stones) {
+    const p = point(move.row, move.col), radius = cell * .405;
+    ctx.save();
+    ctx.shadowColor = 'rgba(34, 41, 30, .25)'; ctx.shadowBlur = radius * .28; ctx.shadowOffsetY = radius * .13;
+    const gradient = ctx.createRadialGradient(p.x - radius * .35, p.y - radius * .42, radius * .08, p.x, p.y, radius);
+    if (move.color === 1) {
+      gradient.addColorStop(0, '#59645e'); gradient.addColorStop(.45, '#303c36'); gradient.addColorStop(1, '#13221b');
+    } else {
+      gradient.addColorStop(0, '#ffffff'); gradient.addColorStop(.6, '#f6f4e9'); gradient.addColorStop(1, '#d5d4c8');
+    }
+    ctx.fillStyle = gradient; ctx.beginPath(); ctx.arc(p.x, p.y, radius, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    if (move.initial) {
+      ctx.strokeStyle = move.color === 1 ? 'rgba(215,196,146,.55)' : 'rgba(107,107,91,.35)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(p.x, p.y, radius * .72, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (move.number && radius >= 10) {
+      ctx.fillStyle = move.color === 1 ? '#d8d9cb' : '#68736b'; ctx.font = `${Math.max(8, radius * .67)}px Georgia`;
+      ctx.fillText(String(move.number), p.x, p.y + .5);
+    }
+    if (move === last && !move.initial) {
+      ctx.fillStyle = move.color === 1 ? '#d4b977' : '#9b7c3f'; ctx.beginPath(); ctx.arc(p.x, p.y + radius * .72, Math.max(1.4, radius * .09), 0, Math.PI * 2); ctx.fill();
+    }
+    if (winKeys.has(`${move.row},${move.col}`)) {
+      ctx.strokeStyle = '#c09b4c'; ctx.lineWidth = Math.max(1.5, size * .0025); ctx.beginPath(); ctx.arc(p.x, p.y, radius * 1.09, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (winning?.length) {
+    const a = point(winning[0].row, winning[0].col), b = point(winning.at(-1).row, winning.at(-1).col);
+    ctx.strokeStyle = 'rgba(174, 139, 67, .75)'; ctx.lineWidth = Math.max(1, size * .002); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  if (state.hover && canPlayLive() && state.game?.status === 'playing' && isLatest() && currentPlayer()?.type === 'human' && !state.busy && !board[state.hover.row][state.hover.col]) {
+    const p = point(state.hover.row, state.hover.col);
+    ctx.globalAlpha = .38; ctx.fillStyle = currentColor() === 1 ? '#183e33' : '#fffef5'; ctx.beginPath(); ctx.arc(p.x, p.y, cell * .38, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+  }
+}
+
+function eventToCell(event) {
+  const rect = canvas.getBoundingClientRect();
+  const size = rect.width, pad = size * .063, cell = (size - pad * 2) / 11;
+  const col = Math.round((event.clientX - rect.left - pad) / cell);
+  const row = Math.round((event.clientY - rect.top - pad) / cell);
+  if (row < 0 || row > 11 || col < 0 || col > 11) return null;
+  const x = pad + col * cell, y = pad + row * cell;
+  if (Math.hypot(event.clientX - rect.left - x, event.clientY - rect.top - y) > cell * .48) return null;
+  return { row, col };
+}
+
+async function startNewGame() {
+  if (state.busy) return;
+  setBusy(true);
+  try {
+    const body = {
+      mode: state.setupMode,
+      title: state.setupMode === 'human' ? '人机算法实验' : `${algoName(state.setupAlgo[1])} vs ${algoName(state.setupAlgo[2])}`,
+      black: state.setupMode === 'human' && state.setupHumanColor === 1 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.setupAlgo[1] },
+      white: state.setupMode === 'human' && state.setupHumanColor === 2 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.setupAlgo[2] }
+    };
+    const { game } = await api('/api/games', { method: 'POST', body: JSON.stringify(body) });
+    setGame(game, 0);
+    toast('对局已创建，默认四子开局已载入。');
+    if (state.setupMode === 'ai') {
+      state.auto = true; renderPlayback(); scheduleAuto(350);
+    } else if (currentPlayer()?.type === 'algorithm') {
+      state.autoTimer = setTimeout(runAiTurn, 350);
+    }
+    loadHistory(false);
+  } catch (error) {
+    toast(error.message, 'error', 6000);
+  } finally { setBusy(false); }
+}
+
+async function humanMove(row, col) {
+  if (!state.game || !canPlayLive() || state.busy || state.game.status !== 'playing' || !isLatest() || currentPlayer()?.type !== 'human') return;
+  setBusy(true);
+  try {
+    const { game } = await api(`/api/games/${state.game.id}/human`, { method: 'POST', body: JSON.stringify({ row, col }) });
+    setGame(game);
+    if (game.status === 'playing' && currentPlayer()?.type === 'algorithm') state.autoTimer = setTimeout(runAiTurn, 300);
+    else onGameEnded(game);
+  } catch (error) { toast(error.message, 'error'); }
+  finally { setBusy(false); }
+}
+
+async function runAiTurn() {
+  clearTimeout(state.autoTimer);
+  if (!state.game || state.busy || state.game.status !== 'playing' || currentPlayer()?.type !== 'algorithm') return;
+  if (!isLatest()) { state.cursor = state.game.moves.length; renderInsight(); drawBoard(); }
+  setBusy(true);
+  try {
+    const { game } = await api(`/api/games/${state.game.id}/turn`, { method: 'POST', body: '{}' });
+    const wasAuto = state.auto;
+    setGame(game);
+    state.auto = wasAuto;
+    if (game.status === 'playing' && state.auto) scheduleAuto();
+    else onGameEnded(game);
+  } catch (error) {
+    state.auto = false;
+    toast(error.message, 'error', 6000);
+    try { const { game } = await api(`/api/games/${state.game.id}`); setGame(game); } catch {}
+  } finally { setBusy(false); renderPlayback(); }
+}
+
+function scheduleAuto(delay = 450) {
+  clearTimeout(state.autoTimer);
+  if (!state.auto) return;
+  state.autoTimer = setTimeout(runAiTurn, delay);
+}
+
+function stopAuto() {
+  state.auto = false;
+  clearTimeout(state.autoTimer);
+  state.autoTimer = null;
+}
+
+function onGameEnded(game) {
+  if (game.status !== 'playing') {
+    stopAuto();
+    if (game.status === 'finished') toast(game.winner ? `${COLOR_NAME[game.winner]}获胜，对局已保存。` : '对局结束，记录已保存。');
+    loadHistory(false);
+  }
+}
+
+function stopReplay() {
+  state.replayPlaying = false;
+  clearTimeout(state.replayTimer);
+  state.replayTimer = null;
+}
+
+function toggleReplay() {
+  if (!state.game) return;
+  if (state.replayPlaying) { stopReplay(); renderPlayback(); return; }
+  stopAuto();
+  if (state.cursor >= state.game.moves.length) state.cursor = 0;
+  state.replayPlaying = true;
+  renderInsight(); drawBoard();
+  const tick = () => {
+    if (!state.replayPlaying || !state.game) return;
+    if (state.cursor >= state.game.moves.length) { stopReplay(); renderPlayback(); return; }
+    state.cursor++;
+    renderInsight(); drawBoard();
+    state.replayTimer = setTimeout(tick, 650);
+  };
+  state.replayTimer = setTimeout(tick, 300);
+}
+
+function setCursor(cursor) {
+  if (!state.game) return;
+  stopAuto(); stopReplay();
+  state.cursor = Math.max(0, Math.min(Number(cursor), state.game.moves.length));
+  state.hover = null;
+  renderInsight(); drawBoard();
+}
+
+function openModal(id) {
+  $('#modal-backdrop').classList.remove('hidden');
+  $('#modal-backdrop').setAttribute('aria-hidden', 'false');
+  $$('.modal').forEach(node => node.classList.toggle('hidden', node.id !== id));
+  document.body.style.overflow = 'hidden';
+}
+
+function closeModal() {
+  $('#modal-backdrop').classList.add('hidden');
+  $('#modal-backdrop').setAttribute('aria-hidden', 'true');
+  document.body.style.overflow = '';
+}
+
+function openBranch(cursor = state.cursor) {
+  if (!state.game) return;
+  stopAuto(); stopReplay();
+  state.branchCursor = Math.max(0, Math.min(cursor, state.game.moves.length));
+  state.branchMode = state.game.mode === 'ai' ? 'ai' : 'human';
+  state.branchHumanColor = state.game.black.type === 'human' ? 1 : state.game.white.type === 'human' ? 2 : 1;
+  state.branchAlgo = {
+    1: state.game.black.algorithmId || state.setupAlgo[1] || 'builtin-dssbrain',
+    2: state.game.white.algorithmId || state.setupAlgo[2] || 'builtin-dssbrain'
+  };
+  renderBranch();
+  openModal('branch-modal');
+}
+
+function renderBranch() {
+  const game = state.game;
+  if (!game) return;
+  const move = state.branchCursor ? game.moves[state.branchCursor - 1] : null;
+  $('#branch-position').innerHTML = `<div><strong>${escapeHtml(game.title)}</strong><small>父局 ${escapeHtml(game.id.slice(0, 12))} · 原记录完整保留</small></div><span>${state.branchCursor} / ${game.moves.length} 手</span>`;
+  $('#branch-cursor').max = game.moves.length;
+  $('#branch-cursor').value = state.branchCursor;
+  $('#branch-cursor-label').textContent = move ? `第 ${state.branchCursor} 手 (${move.row},${move.col})` : '初始四子';
+  $('#branch-setup').innerHTML = `${modeSwitch('branch', state.branchMode)}
+    ${state.branchMode === 'human' ? `<div class="form-section"><label class="form-label"><strong>人类执子</strong></label><select id="branch-human-color" class="select"><option value="1" ${state.branchHumanColor === 1 ? 'selected' : ''}>人类执黑</option><option value="2" ${state.branchHumanColor === 2 ? 'selected' : ''}>人类执白</option></select></div>` : ''}
+    <div class="branch-player-grid">${playerConfig(1, state.branchMode, state.branchHumanColor, state.branchAlgo[1], 'branch')}${playerConfig(2, state.branchMode, state.branchHumanColor, state.branchAlgo[2], 'branch')}</div>
+    <p class="setup-footnote">将逐手校验 C++ 内部棋盘；无法复现时不会继续。</p>`;
+}
+
+async function confirmBranch() {
+  if (!state.game || state.busy) return;
+  const button = $('#confirm-branch');
+  button.disabled = true; button.innerHTML = '<span class="loading-spinner"></span>正在同步棋盘';
+  try {
+    const body = {
+      cursor: state.branchCursor, mode: state.branchMode,
+      title: `${state.game.title} · 第${state.branchCursor}手分支`,
+      black: state.branchMode === 'human' && state.branchHumanColor === 1 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.branchAlgo[1] },
+      white: state.branchMode === 'human' && state.branchHumanColor === 2 ? { type: 'human', name: '人类玩家' } : { type: 'algorithm', algorithmId: state.branchAlgo[2] }
+    };
+    const { game } = await api(`/api/games/${state.game.id}/branch`, { method: 'POST', body: JSON.stringify(body) });
+    closeModal(); setGame(game, game.moves.length);
+    toast(`已从第 ${state.branchCursor} 手创建分支，原对局仍保留。`);
+    if (game.status === 'playing' && currentPlayer()?.type === 'algorithm') {
+      if (state.branchMode === 'ai') { state.auto = true; renderPlayback(); }
+      state.autoTimer = setTimeout(runAiTurn, 350);
+    }
+  } catch (error) {
+    toast(error.message, 'error', error.code === 'SYNC_MISMATCH' ? 9000 : 5000);
+  } finally {
+    button.disabled = false; button.innerHTML = `${icon('branch')}创建分支对局`;
+  }
+}
+
+async function importLog() {
+  const log = $('#log-text').value.trim();
+  if (!log) { toast('请先选择日志文件或粘贴日志内容。', 'error'); return; }
+  const button = $('#confirm-import');
+  button.disabled = true; button.innerHTML = '<span class="loading-spinner"></span>正在解析';
+  try {
+    const { game } = await api('/api/games/import', { method: 'POST', body: JSON.stringify({ log, filename: state.logFilename }) });
+    closeModal(); setGame(game, 0); switchView('arena');
+    $('#log-text').value = '';
+    toast(`已导入 ${game.moves.length} 手，可逐步复盘或创建残局分支。`);
+    loadHistory(false);
+  } catch (error) { toast(error.message, 'error', 6000); }
+  finally { button.disabled = false; button.textContent = '导入并复盘'; }
+}
+
+async function uploadCpp(file) {
+  if (!file) return;
+  if (file.size > 1024 * 1024) { toast('C++ 源文件不能超过 1 MiB。', 'error'); return; }
+  const slot = state.uploadSlot;
+  toast(`正在编译 ${file.name}，请稍候…`);
+  try {
+    const source = await file.text();
+    const result = await api('/api/algorithms', { method: 'POST', body: JSON.stringify({ name: file.name.replace(/\.(cpp|cc|cxx)$/i, ''), filename: file.name, source }) });
+    await loadAlgorithms();
+    const color = slot?.endsWith('-1') ? 1 : slot?.endsWith('-2') ? 2 : null;
+    if (slot?.startsWith('setup') && color) state.setupAlgo[color] = result.algorithm.id;
+    if (slot?.startsWith('branch') && color) state.branchAlgo[color] = result.algorithm.id;
+    renderSetup(); renderBranch(); renderAlgorithms();
+    $('#compile-result').innerHTML = `<div class="compile-success">${icon('check')} ${escapeHtml(file.name)} 编译成功，已加入算法库。</div><pre class="compile-log">${escapeHtml(result.compileLog || 'Compilation successful.')}</pre>`;
+    openModal('compile-modal');
+  } catch (error) {
+    $('#compile-result').innerHTML = `<div class="compile-error">${escapeHtml(error.message)}</div><pre class="compile-log">${escapeHtml(error.data?.compileLog || '未获得编译器输出。')}</pre>`;
+    openModal('compile-modal');
+  }
+}
+
+async function loadAlgorithms() {
+  const { algorithms } = await api('/api/algorithms');
+  state.algorithms = algorithms;
+  $('#algorithm-count').textContent = algorithms.length;
+  if (!algorithms.some(a => a.id === state.setupAlgo[1])) state.setupAlgo[1] = algorithms[0]?.id || '';
+  if (!algorithms.some(a => a.id === state.setupAlgo[2])) state.setupAlgo[2] = algorithms[0]?.id || '';
+  renderSetup(); renderAlgorithms();
+}
+
+function renderAlgorithms() {
+  $('#algorithm-grid').innerHTML = state.algorithms.length ? state.algorithms.map(item => `<article class="algorithm-card">
+    <div class="algorithm-card-top"><span class="algorithm-icon">${icon('code')}</span><span class="version-tag">${item.builtIn ? '内置测试版' : '本地导入'}</span></div>
+    <h3>${escapeHtml(item.name)}</h3><div class="algorithm-filename">${escapeHtml(item.filename)}</div>
+    <div class="algorithm-meta"><div><small>源码大小</small><strong>${formatBytes(item.size)}</strong></div><div><small>SHA-256</small><strong>${escapeHtml(item.hash.slice(0, 12))}</strong></div><div><small>导入日期</small><strong>${formatDate(item.createdAt, false)}</strong></div></div>
+    <div class="algorithm-card-actions"><button class="button button-outline button-small" data-test-algo="${escapeHtml(item.id)}">${icon('play')}人机测试</button><button class="button button-ghost button-small" data-match-algo="${escapeHtml(item.id)}">参与算法对局</button></div>
+  </article>`).join('') : '<div class="empty-history"><h3>正在准备内置算法</h3><p>首次启动需要编译 DSsBrain C++ 源码。</p></div>';
+}
+
+async function loadHistory(render = true) {
+  try {
+    const { games } = await api('/api/history');
+    state.history = games;
+    if (render) renderHistory();
+  } catch (error) { if (render) toast(error.message, 'error'); }
+}
+
+async function deleteHistoryGame(id) {
+  const game = state.history.find(item => item.id === id);
+  if (!game) return;
+  if (!window.confirm(`确定删除对局“${game.title}”吗？\n此操作只删除该条历史记录，且无法撤销。`)) return;
+  const button = document.querySelector(`[data-delete-id="${id}"]`);
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/games/${id}`, { method: 'DELETE' });
+    state.history = state.history.filter(item => item.id !== id);
+    if (state.game?.id === id) {
+      stopAuto(); stopReplay();
+      state.game = null;
+      state.cursor = 0;
+      renderAll();
+    }
+    renderHistory();
+    toast('历史对局已删除。');
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message, 'error');
+  }
+}
+
+function resultLabel(game) {
+  if (game.status === 'playing') return '<span class="history-result unfinished">进行中</span>';
+  if (game.status === 'error') return '<span class="history-result unfinished">已中断</span>';
+  if (game.winner === 1) return '<span class="history-result black-win">黑方胜</span>';
+  if (game.winner === 2) return '<span class="history-result white-win">白方胜</span>';
+  return '<span class="history-result unfinished">和棋</span>';
+}
+
+function renderHistory() {
+  const games = state.history;
+  const completed = games.filter(g => g.status === 'finished');
+  const totalMoves = games.reduce((sum, g) => sum + g.moves.length, 0);
+  $('#history-summary').innerHTML = [
+    ['全部对局', games.length], ['算法对局', games.filter(g => g.mode === 'ai').length],
+    ['已完成', completed.length], ['累计记录着法', totalMoves]
+  ].map(([label, value]) => `<div class="summary-card"><small>${label}</small><strong>${value}</strong></div>`).join('');
+  const query = $('#history-search').value.trim().toLowerCase();
+  const mode = $('#history-mode').value, result = $('#history-result').value;
+  const filtered = games.filter(game => {
+    const text = `${game.title} ${game.id} ${game.black.name} ${game.white.name}`.toLowerCase();
+    return (!query || text.includes(query)) && (mode === 'all' || game.mode === mode) && (result === 'all' || String(game.winner) === result);
+  });
+  $('#history-list').innerHTML = filtered.length ? `<div class="history-header"><span>对局</span><span>双方</span><span>结果</span><span>手数</span><span>更新时间</span><span></span></div>${filtered.map(game => `<div class="history-row">
+    <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${escapeHtml(game.id.slice(0, 13))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
+    <div class="history-players"><span>黑 · ${escapeHtml(game.black.name)}</span><span>白 · ${escapeHtml(game.white.name)}</span></div>
+    ${resultLabel(game)}<span>${game.moves.length} 手</span><span class="history-date">${formatDate(game.updatedAt)}</span>
+    <div class="history-actions"><button class="button button-outline button-small" data-replay-id="${game.id}">${icon('history')}复盘</button><button class="button button-ghost button-small" data-endgame-id="${game.id}">${icon('branch')}残局</button><button class="icon-button history-delete" data-delete-id="${game.id}" title="删除此历史对局" aria-label="删除对局 ${escapeHtml(game.title)}">${icon('trash')}</button></div>
+  </div>`).join('')}` : `<div class="empty-history">${icon('history')}<h3>${games.length ? '没有符合筛选条件的对局' : '还没有对局记录'}</h3><p>${games.length ? '尝试调整关键词或筛选条件。' : '开始一场对局，或导入已有日志。'}</p></div>`;
+}
+
+async function loadGame(id, branch = false) {
+  try {
+    const { game } = await api(`/api/games/${id}`);
+    setGame(game, branch ? game.moves.length : 0);
+    switchView('arena');
+    if (branch) openBranch(game.moves.length);
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+function renderOpeningDemo() {
+  $('#opening-demo').innerHTML = Array.from({ length: 25 }, (_, index) => {
+    const stones = { 11: 'white', 12: 'black', 16: 'black', 17: 'white' };
+    return `<i class="${stones[index] || ''}"></i>`;
+  }).join('');
+}
+
+function bindEvents() {
+  document.addEventListener('click', event => {
+    const viewButton = event.target.closest('[data-view]');
+    if (viewButton) { switchView(viewButton.dataset.view); return; }
+    const viewLink = event.target.closest('[data-view-link]');
+    if (viewLink) { event.preventDefault(); switchView(viewLink.dataset.viewLink); return; }
+    const modeButton = event.target.closest('[data-mode]');
+    if (modeButton) {
+      const context = modeButton.dataset.context;
+      if (context === 'setup') { state.setupMode = modeButton.dataset.mode; renderSetup(); }
+      else { state.branchMode = modeButton.dataset.mode; renderBranch(); }
+      return;
+    }
+    const upload = event.target.closest('[data-upload-slot]');
+    if (upload) { state.uploadSlot = upload.dataset.uploadSlot; $('#cpp-file-input').value = ''; $('#cpp-file-input').click(); return; }
+    if (event.target.closest('#open-import') || event.target.closest('[data-open-import]')) { openModal('import-modal'); return; }
+    if (event.target.closest('[data-close-modal]')) { closeModal(); return; }
+    if (event.target.closest('[data-log-upload]')) { $('#log-file-input').value = ''; $('#log-file-input').click(); return; }
+    const insightTab = event.target.closest('[data-insight-tab]');
+    if (insightTab) { state.insightTab = insightTab.dataset.insightTab; renderInsight(); return; }
+    const moveRow = event.target.closest('[data-move-index]');
+    const branchButton = event.target.closest('[data-branch-index]');
+    if (branchButton) { event.stopPropagation(); openBranch(Number(branchButton.dataset.branchIndex)); return; }
+    if (moveRow) { setCursor(Number(moveRow.dataset.moveIndex)); return; }
+    const deleteButton = event.target.closest('[data-delete-id]');
+    if (deleteButton) { deleteHistoryGame(deleteButton.dataset.deleteId); return; }
+    const replay = event.target.closest('[data-replay-id]');
+    if (replay) { loadGame(replay.dataset.replayId, false); return; }
+    const endgame = event.target.closest('[data-endgame-id]');
+    if (endgame) { loadGame(endgame.dataset.endgameId, true); return; }
+    const test = event.target.closest('[data-test-algo]');
+    if (test) {
+      state.setupMode = 'human'; state.setupHumanColor = 2; state.setupAlgo[1] = test.dataset.testAlgo;
+      renderSetup(); switchView('arena'); toast(`已载入 ${algoName(test.dataset.testAlgo)}，你执白。`); return;
+    }
+    const match = event.target.closest('[data-match-algo]');
+    if (match) {
+      state.setupMode = 'ai'; state.setupAlgo[1] = match.dataset.matchAlgo;
+      state.setupAlgo[2] = state.algorithms.find(a => a.id !== match.dataset.matchAlgo)?.id || match.dataset.matchAlgo;
+      renderSetup(); switchView('arena'); return;
+    }
+  });
+  document.addEventListener('change', event => {
+    const select = event.target.closest('[data-algo-select]');
+    if (select) {
+      const target = select.dataset.context === 'setup' ? state.setupAlgo : state.branchAlgo;
+      target[Number(select.dataset.algoSelect)] = select.value;
+    }
+    if (event.target.id === 'human-color') { state.setupHumanColor = Number(event.target.value); renderSetup(); }
+    if (event.target.id === 'branch-human-color') { state.branchHumanColor = Number(event.target.value); renderBranch(); }
+  });
+  document.addEventListener('click', event => {
+    if (event.target.closest('#start-game')) startNewGame();
+    if (event.target.closest('#overlay-start')) { state.setupMode = 'human'; renderSetup(); startNewGame(); }
+    if (event.target.closest('#swap-algorithms')) { [state.setupAlgo[1], state.setupAlgo[2]] = [state.setupAlgo[2], state.setupAlgo[1]]; renderSetup(); }
+    if (event.target.closest('#reset-setup')) { stopAuto(); state.setupMode = 'human'; state.setupHumanColor = 1; state.setupAlgo = { 1: state.algorithms[0]?.id || '', 2: state.algorithms[0]?.id || '' }; renderSetup(); }
+    if (event.target.closest('#resign-game')) resignHuman();
+  });
+  $('#cpp-file-input').addEventListener('change', event => uploadCpp(event.target.files[0]));
+  $('#log-file-input').addEventListener('change', async event => {
+    const file = event.target.files[0]; if (!file) return;
+    state.logFilename = file.name;
+    $('#log-text').value = await file.text();
+    $('#log-dropzone strong').textContent = file.name;
+    $('#log-dropzone span').textContent = `${formatBytes(file.size)} · 内容已载入，可直接导入`;
+  });
+  $('#confirm-import').addEventListener('click', importLog);
+  $('#confirm-branch').addEventListener('click', confirmBranch);
+  $('#branch-cursor').addEventListener('input', event => {
+    state.branchCursor = Number(event.target.value);
+    const move = state.branchCursor ? state.game.moves[state.branchCursor - 1] : null;
+    $('#branch-cursor-label').textContent = move ? `第 ${state.branchCursor} 手 (${move.row},${move.col})` : '初始四子';
+    $('#branch-position > span').textContent = `${state.branchCursor} / ${state.game.moves.length} 手`;
+  });
+  $('#open-branch').addEventListener('click', () => openBranch());
+  $('#branch-current').addEventListener('click', () => openBranch());
+  $('#export-game').addEventListener('click', () => { if (state.game) window.location.href = `/api/games/${state.game.id}/export`; });
+  $('#timeline').addEventListener('input', event => setCursor(Number(event.target.value)));
+  $('#replay-first').addEventListener('click', () => setCursor(0));
+  $('#replay-prev').addEventListener('click', () => setCursor(state.cursor - 1));
+  $('#replay-next').addEventListener('click', () => setCursor(state.cursor + 1));
+  $('#replay-last').addEventListener('click', () => setCursor(state.game?.moves.length || 0));
+  $('#back-latest').addEventListener('click', () => setCursor(state.game?.moves.length || 0));
+  $('#replay-play').addEventListener('click', toggleReplay);
+  $('#step-ai').addEventListener('click', () => { stopAuto(); runAiTurn(); });
+  $('#auto-ai').addEventListener('click', () => {
+    if (state.auto) { stopAuto(); renderPlayback(); }
+    else { state.auto = true; renderPlayback(); runAiTurn(); }
+  });
+  canvas.addEventListener('mousemove', event => { state.hover = eventToCell(event); drawBoard(); });
+  canvas.addEventListener('mouseleave', () => { state.hover = null; drawBoard(); });
+  canvas.addEventListener('click', event => { const cell = eventToCell(event); if (cell) humanMove(cell.row, cell.col); });
+  $('#modal-backdrop').addEventListener('click', event => { if (event.target === $('#modal-backdrop')) closeModal(); });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') closeModal();
+    if (state.view === 'arena' && $('#modal-backdrop').classList.contains('hidden')) {
+      if (event.key === 'ArrowLeft') setCursor(state.cursor - 1);
+      if (event.key === 'ArrowRight') setCursor(state.cursor + 1);
+    }
+  });
+  ['history-search', 'history-mode', 'history-result'].forEach(id => $( `#${id}`).addEventListener('input', renderHistory));
+  new ResizeObserver(drawBoard).observe(canvas.parentElement);
+}
+
+async function resignHuman() {
+  if (!state.game || state.game.status !== 'playing') return;
+  const color = state.game.black.type === 'human' ? 1 : 2;
+  if (!window.confirm(`确认以${COLOR_NAME[color]}身份认输？原对局会保留。`)) return;
+  try {
+    const { game } = await api(`/api/games/${state.game.id}/resign`, { method: 'POST', body: JSON.stringify({ color }) });
+    setGame(game); onGameEnded(game);
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+async function init() {
+  bindEvents(); renderOpeningDemo(); renderAll(); renderHistory();
+  try {
+    const health = await api('/api/health');
+    $('#compiler-status').textContent = health.compiler ? health.compiler.split('(')[0].trim() : '未检测到 g++';
+    if (!health.compiler) toast('未检测到 g++，算法编译暂不可用。', 'error', 8000);
+    await Promise.all([loadAlgorithms(), loadHistory(false)]);
+  } catch (error) {
+    $('#compiler-status').textContent = '本地服务连接失败';
+    toast(`无法连接本地服务：${error.message}`, 'error', 8000);
+  }
+  renderAll();
+}
+
+init();

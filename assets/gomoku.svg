@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Gomoku Arena icon</title>
+  <desc id="desc">An ivory gomoku board with four black and white stones on a deep green background.</desc>
+  <defs>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#24594a"/>
+      <stop offset="1" stop-color="#0d2c26"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fffaf0"/>
+      <stop offset="1" stop-color="#dfcda5"/>
+    </linearGradient>
+    <radialGradient id="blackStone" cx="32%" cy="24%" r="80%">
+      <stop offset="0" stop-color="#59635f"/>
+      <stop offset="0.35" stop-color="#202825"/>
+      <stop offset="1" stop-color="#080d0c"/>
+    </radialGradient>
+    <radialGradient id="whiteStone" cx="30%" cy="24%" r="82%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.6" stop-color="#f1eee4"/>
+      <stop offset="1" stop-color="#b9b8aa"/>
+    </radialGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#031612" flood-opacity="0.35"/>
+    </filter>
+    <filter id="stoneShadow" x="-40%" y="-40%" width="180%" height="190%">
+      <feDropShadow dx="0" dy="12" stdDeviation="10" flood-color="#15271f" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="52" y="62" width="920" height="920" rx="208" fill="#061c17" opacity="0.22"/>
+  <rect x="40" y="40" width="944" height="944" rx="208" fill="url(#green)"/>
+  <rect x="59" y="59" width="906" height="906" rx="191" fill="none" stroke="#d4b778" stroke-width="5" opacity="0.7"/>
+  <rect x="112" y="112" width="800" height="800" rx="154" fill="url(#ivory)" filter="url(#shadow)"/>
+  <rect x="128" y="128" width="768" height="768" rx="140" fill="none" stroke="#fffdf6" stroke-width="4" opacity="0.65"/>
+  <g stroke="#31594b" stroke-width="5" opacity="0.48">
+    <path d="M232 232H792M232 312H792M232 392H792M232 472H792M232 552H792M232 632H792M232 712H792M232 792H792"/>
+    <path d="M232 232V792M312 232V792M392 232V792M472 232V792M552 232V792M632 232V792M712 232V792M792 232V792"/>
+  </g>
+  <g fill="#31594b" opacity="0.65">
+    <circle cx="312" cy="312" r="8"/><circle cx="712" cy="312" r="8"/>
+    <circle cx="312" cy="712" r="8"/><circle cx="712" cy="712" r="8"/>
+  </g>
+  <g filter="url(#stoneShadow)">
+    <circle cx="432" cy="432" r="91" fill="url(#whiteStone)" stroke="#aaa99b" stroke-width="4"/>
+    <circle cx="592" cy="432" r="91" fill="url(#blackStone)" stroke="#07110e" stroke-width="4"/>
+    <circle cx="432" cy="592" r="91" fill="url(#blackStone)" stroke="#07110e" stroke-width="4"/>
+    <circle cx="592" cy="592" r="91" fill="url(#whiteStone)" stroke="#aaa99b" stroke-width="4"/>
+  </g>
+  <circle cx="432" cy="592" r="18" fill="#d6b365" stroke="#fff1bd" stroke-width="5"/>
+</svg>

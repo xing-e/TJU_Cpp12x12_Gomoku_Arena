@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#183e33">
+  <title>五子棋算法对战台 · Gomoku Lab</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m0 0L7 9m5-5 5 5M5 15v4h14v-4"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 5 10 7-10 7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-step" viewBox="0 0 24 24"><path d="m5 5 10 7-10 7zM18 5v14"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7M6 5v14"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7M18 5v14"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 5v5h5M4.8 9A8 8 0 1 1 6 17M12 7v5l3 2"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10M8 10h5a5 5 0 0 0 5-2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12m0 0 5-5m-5 5-5-5M5 19h14"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 7h14m0 0-4-4m4 4-4 4M20 17H6m0 0 4 4m-4-4 4-4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5h6a3 3 0 0 1 3 3v12a3 3 0 0 0-3-3H4zM20 5h-4a3 3 0 0 0-3 3v12a3 3 0 0 1 3-3h4z"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M4 15h16M9 4v16M15 4v16"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  </svg>
+
+  <header class="hero">
+    <div class="hero-top page-width">
+      <a class="brand" href="#" data-view-link="arena" aria-label="返回对局工作台">
+        <span class="brand-mark"><i></i><i></i><i></i><i></i></span>
+        <span>GOMOKU <b>ALGORITHM LAB</b></span>
+      </a>
+      <div class="hero-top-right">
+        <span class="local-badge"><span class="pulse-dot"></span>本地实验环境</span>
+        <span id="compiler-status" class="compiler-status">正在检测 C++17 编译器</span>
+      </div>
+    </div>
+    <div class="hero-main page-width">
+      <div>
+        <p class="eyebrow light">五子棋程序设计大项目 · 2026</p>
+        <h1>五子棋算法对战台</h1>
+        <p class="hero-description">让每一手选择有迹可循。真实运行 C++ 算法，<br class="desktop-only">在人机与机机对局中复盘、比较，再从关键局面重新出发。</p>
+      </div>
+      <div class="rule-metrics" aria-label="作业关键规则">
+        <div><strong>12 × 12</strong><span>自由五子棋</span></div>
+        <div><strong>2 <small>s</small></strong><span>单手时限</span></div>
+        <div><strong>90 <small>s</small></strong><span>单方总时限</span></div>
+      </div>
+    </div>
+  </header>
+
+  <nav class="main-nav">
+    <div class="page-width nav-inner">
+      <div class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-view="arena" role="tab"><svg><use href="#i-grid"/></svg>对局工作台</button>
+        <button class="nav-tab" data-view="algorithms" role="tab"><svg><use href="#i-code"/></svg>算法库 <span id="algorithm-count" class="nav-count">0</span></button>
+        <button class="nav-tab" data-view="history" role="tab"><svg><use href="#i-history"/></svg>历史与复盘</button>
+        <button class="nav-tab" data-view="rules" role="tab"><svg><use href="#i-book"/></svg>规则与协议</button>
+      </div>
+      <button id="open-import" class="button button-ghost button-small"><svg><use href="#i-upload"/></svg>导入残局 / 日志</button>
+    </div>
+  </nav>
+
+  <main class="page-width main-content">
+    <section id="view-arena" class="app-view active">
+      <div class="workspace-grid">
+        <aside class="panel setup-panel">
+          <div class="panel-heading">
+            <div><p class="section-kicker">NEW MATCH</p><h2>对局设置</h2></div>
+            <button id="reset-setup" class="icon-button" title="重置设置"><svg><use href="#i-swap"/></svg></button>
+          </div>
+          <div id="setup-content"></div>
+          <div class="setup-note">
+            <span class="note-line"></span>
+            <p>默认载入作业指定的四子开局。动态着法从黑方第 1 手开始记录。</p>
+          </div>
+        </aside>
+
+        <section class="board-column">
+          <div class="board-toolbar">
+            <div>
+              <div class="game-title-row">
+                <h2 id="game-title">自由对局</h2>
+                <span id="game-status-badge" class="status-badge waiting">等待开始</span>
+              </div>
+              <p id="game-subtitle" class="game-subtitle">选择模式与算法，开始一场可复盘的实验</p>
+            </div>
+            <div class="board-actions">
+              <button id="export-game" class="icon-button" title="导出对局日志" disabled><svg><use href="#i-download"/></svg></button>
+              <button id="open-branch" class="button button-outline button-small" disabled><svg><use href="#i-branch"/></svg>残局续弈</button>
+            </div>
+          </div>
+
+          <div id="board-card" class="board-card empty-board">
+            <div class="player-strip top" id="white-player-strip"></div>
+            <div class="canvas-wrap">
+              <canvas id="gomoku-board" aria-label="12乘12五子棋棋盘"></canvas>
+              <div id="board-overlay" class="board-overlay">
+                <span class="overlay-grid-icon"><svg><use href="#i-grid"/></svg></span>
+                <h3>棋盘已经就绪</h3>
+                <p>导入算法，或直接与内置版本对局</p>
+                <button id="overlay-start" class="button button-primary">开始人机对局</button>
+              </div>
+            </div>
+            <div class="player-strip" id="black-player-strip"></div>
+          </div>
+
+          <div class="playback-panel">
+            <div class="playback-buttons">
+              <button id="replay-first" class="icon-button" title="回到开局" disabled><svg><use href="#i-prev"/></svg></button>
+              <button id="replay-prev" class="icon-button" title="上一手" disabled><svg><use href="#i-prev"/></svg></button>
+              <button id="replay-play" class="icon-button play-circle" title="自动复盘" disabled><svg><use href="#i-play"/></svg></button>
+              <button id="replay-next" class="icon-button" title="下一手" disabled><svg><use href="#i-next"/></svg></button>
+              <button id="replay-last" class="icon-button" title="回到最新" disabled><svg><use href="#i-next"/></svg></button>
+            </div>
+            <div class="timeline-wrap">
+              <input id="timeline" type="range" min="0" max="0" value="0" aria-label="复盘进度" disabled>
+              <div class="timeline-labels"><span>初始四子</span><strong id="timeline-label">0 / 0 手</strong><span>对局终局</span></div>
+            </div>
+            <div class="live-controls">
+              <button id="step-ai" class="button button-outline button-small" disabled><svg><use href="#i-step"/></svg>单步</button>
+              <button id="auto-ai" class="button button-primary button-small" disabled><svg><use href="#i-play"/></svg>连续对局</button>
+            </div>
+          </div>
+          <div id="branch-hint" class="branch-hint hidden">
+            <svg><use href="#i-branch"/></svg>
+            <span>正在查看历史局面。若要从这一手重新对局，请点击“残局续弈”。</span>
+            <button id="back-latest" class="text-button">返回最新</button>
+          </div>
+        </section>
+
+        <aside class="panel insight-panel">
+          <div class="panel-heading insight-heading">
+            <div><p class="section-kicker">MOVE INSIGHT</p><h2>对局解读</h2></div>
+            <span id="move-counter" class="move-counter">0 手</span>
+          </div>
+          <div id="move-insight" class="move-insight empty-state-compact">
+            <span class="mini-board-icon"><svg><use href="#i-more"/></svg></span>
+            <p>落子后，这里会展示坐标、来源与耗时。</p>
+          </div>
+          <div id="side-stats" class="side-stats"></div>
+          <div class="move-list-heading"><div class="insight-tabs"><button class="insight-tab active" data-insight-tab="moves">着法</button><button class="insight-tab" data-insight-tab="events">事件</button></div><span id="move-list-caption">坐标 / 耗时</span></div>
+          <div id="move-list" class="move-list"><div class="list-empty">暂无动态着法</div></div>
+          <div class="insight-footer">
+            <button id="branch-current" class="text-button" disabled><svg><use href="#i-branch"/></svg>从当前查看的这一手续弈</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="view-algorithms" class="app-view">
+      <div class="section-intro split-intro">
+        <div><p class="eyebrow">ALGORITHM LIBRARY</p><h2>算法库</h2><p>每一个版本独立编译、独立留档，让改进可以被公平地比较。</p></div>
+        <button class="button button-primary" data-upload-slot="library"><svg><use href="#i-upload"/></svg>导入 C++ 算法</button>
+      </div>
+      <div class="library-layout">
+        <div>
+          <div id="algorithm-grid" class="algorithm-grid"></div>
+        </div>
+        <aside class="info-card protocol-card">
+          <p class="section-kicker">COMPILE CONTRACT</p>
+          <h3>提交前，先做一次本地预检</h3>
+          <ul class="check-list">
+            <li><svg><use href="#i-check"/></svg>单一 C++ 源文件，不超过 1 MiB</li>
+            <li><svg><use href="#i-check"/></svg>g++ -O2 -std=c++17 真实编译</li>
+            <li><svg><use href="#i-check"/></svg>START 在 1 秒内响应 OK</li>
+            <li><svg><use href="#i-check"/></svg>TURN 输出从 0 开始的行列坐标</li>
+            <li><svg><use href="#i-check"/></svg>非法落子、崩溃与超时自动判负</li>
+          </ul>
+          <div class="security-note"><strong>本地安全提示</strong><p>C++ 会以当前用户权限运行，请只导入自己编写或可信来源的代码。</p></div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="view-history" class="app-view">
+      <div class="section-intro split-intro">
+        <div><p class="eyebrow">MATCH ARCHIVE</p><h2>历史与复盘</h2><p>所有对局自动保留。回到任意一手，比较不同算法的选择。</p></div>
+        <button class="button button-primary" data-open-import><svg><use href="#i-upload"/></svg>导入对局日志</button>
+      </div>
+      <div class="history-summary" id="history-summary"></div>
+      <div class="history-tools">
+        <label class="search-box"><svg><use href="#i-search"/></svg><input id="history-search" type="search" placeholder="搜索对局、算法或对局编号"></label>
+        <select id="history-mode" aria-label="筛选模式"><option value="all">全部模式</option><option value="human">人机对局</option><option value="ai">算法对局</option></select>
+        <select id="history-result" aria-label="筛选结果"><option value="all">全部结果</option><option value="1">黑方胜</option><option value="2">白方胜</option><option value="0">和棋 / 未完</option></select>
+      </div>
+      <div id="history-list" class="history-list"></div>
+    </section>
+
+    <section id="view-rules" class="app-view">
+      <div class="section-intro"><p class="eyebrow">RULEBOOK · VER 2026</p><h2>规则与通信协议</h2><p>与课程作业一致的本机实现，便于在提交在线评测前排查协议与搜索问题。</p></div>
+      <div class="rules-grid">
+        <article class="info-card rules-opening">
+          <p class="section-kicker">01 · INITIAL POSITION</p><h3>固定四子开局</h3>
+          <div class="opening-demo" id="opening-demo"></div>
+          <div class="coordinate-list"><span><i class="stone-dot black"></i>黑 (5,6) · (6,5)</span><span><i class="stone-dot white"></i>白 (5,5) · (6,6)</span></div>
+          <p>坐标从 0 开始，左上角为 (0,0)。初始四子不计入动态手数，之后黑方先行。</p>
+        </article>
+        <article class="info-card">
+          <p class="section-kicker">02 · JUDGEMENT</p><h3>终局与判负</h3>
+          <dl class="rule-list"><div><dt>获胜</dt><dd>横、竖或斜线连续五颗或以上同色棋子。</dd></div><div><dt>和棋</dt><dd>棋盘占满且无人达成五连。</dd></div><div><dt>超时</dt><dd>START 超过 1 秒、TURN 超过 2 秒或单方总计超过 90 秒。</dd></div><div><dt>协议错误</dt><dd>越界、重复落子、异常输出或程序崩溃，直接判负。</dd></div></dl>
+        </article>
+        <article class="info-card protocol-wide">
+          <p class="section-kicker">03 · STDIN / STDOUT</p><h3>标准输入输出协议</h3>
+          <div class="protocol-table">
+            <div class="protocol-row header"><span>指令</span><span>含义</span><span>大脑程序响应</span></div>
+            <div class="protocol-row"><code>START [FIELD]</code><span>1 为执黑，2 为执白</span><code>OK</code></div>
+            <div class="protocol-row"><code>PLACE X Y</code><span>对手在 X 行 Y 列落子</span><span>无需响应</span></div>
+            <div class="protocol-row"><code>TURN</code><span>轮到己方计算并落子</span><code>X Y</code></div>
+            <div class="protocol-row"><code>END [FIELD]</code><span>0 和棋，1 己胜，2 对方胜</span><span>无需响应</span></div>
+            <div class="protocol-row"><code>DEBUG [MESSAGE]</code><span>单行调试信息，不计作落子</span><span>记录到事件日志</span></div>
+          </div>
+          <pre class="code-example"><span>平台</span>  START 1
+<span>大脑</span>  OK
+<span>平台</span>  TURN
+<span>大脑</span>  4 4
+<span>平台</span>  PLACE 4 5
+<span>平台</span>  TURN
+<span>大脑</span>  DEBUG evaluate: 1200
+<span>大脑</span>  3 4</pre>
+        </article>
+        <article class="info-card protocol-wide branch-rule">
+          <p class="section-kicker">04 · BRANCH & REPRODUCIBILITY</p><h3>关于残局续弈的精确性</h3>
+          <p>原始协议只允许用 <code>PLACE</code> 写入对手棋，己方历史棋必须通过 <code>TURN</code> 重新生成。本工具会逐手校验：若算法无法重现自己的历史着法，会明确提示同步失败，而不会在不一致的内核棋盘上继续对局。</p>
+          <p>因此，改进确定性搜索、固定随机种子并保存版本，是可靠复盘与公平 A/B 测试的重要条件。</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer page-width"><span>GOMOKU ALGORITHM LAB</span><span>本地运行 · 全量历史 · C++17</span></footer>
+
+  <div id="modal-backdrop" class="modal-backdrop hidden" aria-hidden="true">
+    <section id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="import-title">
+      <button class="modal-close icon-button" data-close-modal><svg><use href="#i-close"/></svg></button>
+      <p class="section-kicker">POSITION & REPLAY</p><h2 id="import-title">导入残局 / 对局日志</h2>
+      <p class="modal-description">导入后立即进入逐步复盘；在任意一手点击“残局续弈”，即可重新配置算法。</p>
+      <button id="log-dropzone" class="dropzone" data-log-upload>
+        <svg><use href="#i-file"/></svg><strong>选择日志文件</strong><span>.json / .log / .txt，支持本工具导出格式与常见坐标日志</span>
+      </button>
+      <div class="text-divider"><span>或粘贴日志内容</span></div>
+      <textarea id="log-text" rows="8" placeholder="例如：&#10;BLACK 4 4&#10;WHITE 4 5&#10;PLACE 3 4&#10;5 5"></textarea>
+      <div class="format-help"><span>无颜色坐标按黑先交替</span><span>坐标范围 0–11</span></div>
+      <div class="modal-actions"><button class="button button-ghost" data-close-modal>取消</button><button id="confirm-import" class="button button-primary">导入并复盘</button></div>
+    </section>
+
+    <section id="branch-modal" class="modal modal-wide hidden" role="dialog" aria-modal="true" aria-labelledby="branch-title">
+      <button class="modal-close icon-button" data-close-modal><svg><use href="#i-close"/></svg></button>
+      <p class="section-kicker">FORK FROM POSITION</p><h2 id="branch-title">从关键局面重新出发</h2>
+      <p class="modal-description">原始对局会完整保留，新对局将记录其父局与分支手数。</p>
+      <div id="branch-position" class="branch-position"></div>
+      <div class="branch-position-control"><label for="branch-cursor">分支位置</label><input id="branch-cursor" type="range" min="0" max="0" value="0"><strong id="branch-cursor-label">初始四子</strong></div>
+      <div id="branch-setup"></div>
+      <div class="modal-actions"><button class="button button-ghost" data-close-modal>取消</button><button id="confirm-branch" class="button button-primary"><svg><use href="#i-branch"/></svg>创建分支对局</button></div>
+    </section>
+
+    <section id="compile-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="compile-title">
+      <button class="modal-close icon-button" data-close-modal><svg><use href="#i-close"/></svg></button>
+      <p class="section-kicker">COMPILER OUTPUT</p><h2 id="compile-title">编译结果</h2>
+      <div id="compile-result"></div>
+      <div class="modal-actions"><button class="button button-primary" data-close-modal>完成</button></div>
+    </section>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+  <input id="cpp-file-input" type="file" accept=".cpp,.cc,.cxx" hidden>
+  <input id="log-file-input" type="file" accept=".json,.log,.txt" hidden>
+  <script src="/app.js"></script>
+</body>
+</html>

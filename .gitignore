@@ -1,0 +1,11 @@
+node_modules/
+data/
+runtime/
+node.exe
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

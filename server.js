@@ -1,0 +1,1459 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const fsp = fs.promises;
+const path = require('node:path');
+const crypto = require('node:crypto');
+const readline = require('node:readline');
+const { spawn } = require('node:child_process');
+
+const ROOT = __dirname;
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const DATA_DIR = path.join(ROOT, 'data');
+const RUNTIME_DIR = path.join(ROOT, 'runtime');
+const ALGORITHM_DIR = path.join(RUNTIME_DIR, 'algorithms');
+const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
+const ALGORITHMS_FILE = path.join(DATA_DIR, 'algorithms.json');
+const HOST = '127.0.0.1';
+const PORT = Number(process.env.PORT || 4173);
+const BOARD_SIZE = 12;
+const MAX_SOURCE_BYTES = 1024 * 1024;
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+const START_TIMEOUT_MS = 1000;
+const TURN_TIMEOUT_MS = 2000;
+const TOTAL_TIMEOUT_MS = 90000;
+const COMPILE_TIMEOUT_MS = 30000;
+const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
+const INITIAL = Object.freeze([
+  Object.freeze({ row: 5, col: 6, color: 1 }),
+  Object.freeze({ row: 6, col: 5, color: 1 }),
+  Object.freeze({ row: 5, col: 5, color: 2 }),
+  Object.freeze({ row: 6, col: 6, color: 2 })
+]);
+const BUILT_INS = [
+  { id: 'builtin-dssbrain', name: 'DSsBrain', filename: 'DSsBrain.cpp' }
+];
+
+const games = new Map();
+const algorithms = new Map();
+const runtimes = new Map();
+let historyWriteQueue = Promise.resolve();
+let algorithmWriteQueue = Promise.resolve();
+let builtInPromise = null;
+let compilerPromise = null;
+let publicRealPathPromise = null;
+
+class HttpError extends Error {
+  constructor(status, code, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
+class EngineError extends Error {
+  constructor(code, message, extra = {}) {
+    super(message);
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+
+function now() {
+  return new Date().toISOString();
+}
+
+function colorKey(color) {
+  return color === 1 ? 'black' : 'white';
+}
+
+function otherColor(color) {
+  return color === 1 ? 2 : 1;
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function finiteNumber(value, fallback = 0) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+async function atomicWrite(file, value) {
+  const temporary = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const data = JSON.stringify(value, null, 2) + '\n';
+  await fsp.writeFile(temporary, data, 'utf8');
+  await fsp.rename(temporary, file);
+}
+
+function historySnapshot() {
+  return {
+    schema: 'gomoku-arena-history-v1',
+    games: Array.from(games.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  };
+}
+
+function persistHistory() {
+  const snapshot = historySnapshot();
+  historyWriteQueue = historyWriteQueue.catch(() => {}).then(() => atomicWrite(HISTORY_FILE, snapshot));
+  return historyWriteQueue;
+}
+
+function persistAlgorithms() {
+  const snapshot = {
+    schema: 'gomoku-arena-algorithms-v1',
+    algorithms: Array.from(algorithms.values())
+  };
+  algorithmWriteQueue = algorithmWriteQueue.catch(() => {}).then(() => atomicWrite(ALGORITHMS_FILE, snapshot));
+  return algorithmWriteQueue;
+}
+
+async function loadState() {
+  await Promise.all([
+    fsp.mkdir(DATA_DIR, { recursive: true }),
+    fsp.mkdir(ALGORITHM_DIR, { recursive: true })
+  ]);
+
+  try {
+    const saved = JSON.parse(await fsp.readFile(ALGORITHMS_FILE, 'utf8'));
+    const list = Array.isArray(saved) ? saved : saved.algorithms;
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (!isObject(item) || typeof item.id !== 'string' || typeof item.filename !== 'string') continue;
+        algorithms.set(item.id, {
+          id: item.id,
+          name: String(item.name || item.id),
+          filename: item.filename,
+          size: finiteNumber(item.size),
+          hash: String(item.hash || ''),
+          builtIn: Boolean(item.builtIn),
+          createdAt: String(item.createdAt || now())
+        });
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+
+  let changed = false;
+  try {
+    const saved = JSON.parse(await fsp.readFile(HISTORY_FILE, 'utf8'));
+    const list = Array.isArray(saved) ? saved : saved.games;
+    if (Array.isArray(list)) {
+      for (const game of list) {
+        if (!isObject(game) || typeof game.id !== 'string' || games.has(game.id)) continue;
+        if (game.status === 'playing') {
+          game.status = 'error';
+          game.resultReason = 'server_restarted';
+          game.error = {
+            code: 'SERVER_RESTARTED',
+            message: '服务重启后原算法进程已不存在，请从历史记录创建分支继续。',
+            at: now()
+          };
+          game.updatedAt = now();
+          changed = true;
+        }
+        games.set(game.id, game);
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (changed) await persistHistory();
+}
+
+function algorithmSourcePath(algorithm) {
+  return algorithm.builtIn
+    ? path.join(ROOT, 'examples', algorithm.filename)
+    : path.join(ALGORITHM_DIR, algorithm.id, algorithm.filename);
+}
+
+function algorithmExePath(algorithm) {
+  return path.join(ALGORITHM_DIR, algorithm.id, `algorithm${EXE_SUFFIX}`);
+}
+
+function publicAlgorithm(algorithm) {
+  return {
+    id: algorithm.id,
+    name: algorithm.name,
+    filename: algorithm.filename,
+    size: algorithm.size,
+    hash: algorithm.hash,
+    builtIn: algorithm.builtIn,
+    createdAt: algorithm.createdAt
+  };
+}
+
+function killProcessTree(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+  if (process.platform === 'win32') {
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    killer.on('error', () => {
+      try { child.kill('SIGKILL'); } catch {}
+    });
+  } else {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+}
+
+async function runCompiler(sourcePath, exePath) {
+  await fsp.mkdir(path.dirname(exePath), { recursive: true });
+  const args = ['-O2', '-std=c++17', sourcePath, '-o', exePath];
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('g++', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let output = '';
+    let settled = false;
+    const append = chunk => {
+      if (output.length < 256 * 1024) output += chunk.toString('utf8');
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      killProcessTree(child);
+      reject(new HttpError(400, 'COMPILE_TIMEOUT', '源码编译超过 30 秒。', {
+        compileLog: `${output}\nCompilation timed out after 30000 ms.`.trim()
+      }));
+    }, COMPILE_TIMEOUT_MS);
+    child.on('error', error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new HttpError(500, 'COMPILER_UNAVAILABLE', `无法启动 g++：${error.message}`, {
+        compileLog: output || error.message
+      }));
+    });
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const compileLog = output.trim();
+      if (code === 0) {
+        resolve(compileLog || 'Compilation successful.');
+      } else {
+        reject(new HttpError(400, 'COMPILE_FAILED', `g++ 编译失败（退出码 ${code ?? '未知'}${signal ? `，信号 ${signal}` : ''}）。`, {
+          compileLog: compileLog || `g++ exited with code ${code ?? 'unknown'}.`
+        }));
+      }
+    });
+  });
+}
+
+async function ensureAlgorithmBuilt(algorithm) {
+  const sourcePath = algorithmSourcePath(algorithm);
+  const exePath = algorithmExePath(algorithm);
+  try {
+    const stat = await fsp.stat(exePath);
+    if (stat.isFile() && stat.size > 0) return;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  await runCompiler(sourcePath, exePath);
+}
+
+async function ensureBuiltIns() {
+  if (builtInPromise) return builtInPromise;
+  builtInPromise = (async () => {
+    for (const definition of BUILT_INS) {
+      const sourcePath = path.join(ROOT, 'examples', definition.filename);
+      const source = await fsp.readFile(sourcePath);
+      if (source.length > MAX_SOURCE_BYTES) {
+        throw new HttpError(500, 'BUILTIN_TOO_LARGE', `${definition.filename} 超过 1 MiB。`);
+      }
+      const hash = crypto.createHash('sha256').update(source).digest('hex');
+      let algorithm = algorithms.get(definition.id);
+      const previousHash = algorithm ? algorithm.hash : null;
+      if (!algorithm) {
+        algorithm = {
+          ...definition,
+          size: source.length,
+          hash,
+          builtIn: true,
+          createdAt: now()
+        };
+        algorithms.set(definition.id, algorithm);
+        await persistAlgorithms();
+      } else if (algorithm.hash !== hash || algorithm.size !== source.length) {
+        algorithm.hash = hash;
+        algorithm.size = source.length;
+        await persistAlgorithms();
+      }
+      const exePath = algorithmExePath(algorithm);
+      let rebuild = true;
+      try {
+        rebuild = !(await fsp.stat(exePath)).isFile();
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      if (rebuild || previousHash !== hash) await runCompiler(sourcePath, exePath);
+    }
+  })().catch(error => {
+    builtInPromise = null;
+    throw error;
+  });
+  return builtInPromise;
+}
+
+function getCompilerVersion() {
+  if (!compilerPromise) {
+    compilerPromise = new Promise(resolve => {
+      let child;
+      try {
+        child = spawn('g++', ['--version'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      } catch {
+        resolve(null);
+        return;
+      }
+      let output = '';
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        killProcessTree(child);
+        finish(null);
+      }, 3000);
+      child.stdout.on('data', chunk => { output += chunk.toString('utf8'); });
+      child.on('error', () => finish(null));
+      child.on('close', code => finish(code === 0 ? output.split(/\r?\n/)[0] || 'g++' : null));
+    });
+  }
+  return compilerPromise;
+}
+
+function safeFilename(filename) {
+  let base = path.basename(String(filename || 'algorithm.cpp')).replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!base || base === '.' || base === '..') base = 'algorithm.cpp';
+  if (!/\.(?:cpp|cc|cxx)$/i.test(base)) base += '.cpp';
+  return base.slice(-120);
+}
+
+async function uploadAlgorithm(body) {
+  if (!isObject(body) || typeof body.source !== 'string' || !body.source.trim()) {
+    throw new HttpError(400, 'INVALID_SOURCE', 'source 必须是非空 C++ 源码字符串。');
+  }
+  const size = Buffer.byteLength(body.source, 'utf8');
+  if (size > MAX_SOURCE_BYTES) {
+    throw new HttpError(400, 'SOURCE_TOO_LARGE', 'C++ 源码不能超过 1 MiB。');
+  }
+  const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
+  if (!name) throw new HttpError(400, 'INVALID_NAME', 'name 不能为空。');
+  const id = `algo-${crypto.randomUUID()}`;
+  const filename = safeFilename(body.filename);
+  const directory = path.join(ALGORITHM_DIR, id);
+  const sourcePath = path.join(directory, filename);
+  const exePath = path.join(directory, `algorithm${EXE_SUFFIX}`);
+  await fsp.mkdir(directory, { recursive: true });
+  await fsp.writeFile(sourcePath, body.source, { encoding: 'utf8', flag: 'wx' });
+  let compileLog;
+  try {
+    compileLog = await runCompiler(sourcePath, exePath);
+  } catch (error) {
+    throw error;
+  }
+  const algorithm = {
+    id,
+    name,
+    filename,
+    size,
+    hash: crypto.createHash('sha256').update(body.source, 'utf8').digest('hex'),
+    builtIn: false,
+    createdAt: now()
+  };
+  algorithms.set(id, algorithm);
+  await persistAlgorithms();
+  return { algorithm: publicAlgorithm(algorithm), compileLog };
+}
+
+async function resolveAlgorithm(id) {
+  if (typeof id !== 'string' || !id) {
+    throw new HttpError(400, 'ALGORITHM_REQUIRED', '算法玩家必须提供 algorithmId。');
+  }
+  if (BUILT_INS.some(item => item.id === id)) await ensureBuiltIns();
+  const algorithm = algorithms.get(id);
+  if (!algorithm) throw new HttpError(404, 'ALGORITHM_NOT_FOUND', `未找到算法 ${id}。`);
+  await ensureAlgorithmBuilt(algorithm);
+  return algorithm;
+}
+
+async function resolvePlayer(input, color) {
+  if (!isObject(input) || !['human', 'algorithm'].includes(input.type)) {
+    throw new HttpError(400, 'INVALID_PLAYER', `${colorKey(color)}.type 必须是 human 或 algorithm。`);
+  }
+  if (input.type === 'human') {
+    return {
+      type: 'human',
+      name: String(input.name || (color === 1 ? '人类黑方' : '人类白方')).slice(0, 100)
+    };
+  }
+  const algorithm = await resolveAlgorithm(input.algorithmId);
+  return {
+    type: 'algorithm',
+    algorithmId: algorithm.id,
+    name: String(input.name || algorithm.name).slice(0, 100)
+  };
+}
+
+function importedPlayer(input, color) {
+  const value = isObject(input) ? input : {};
+  const type = ['human', 'algorithm'].includes(value.type) ? value.type : 'human';
+  const player = {
+    type,
+    name: String(value.name || (color === 1 ? '导入黑方' : '导入白方')).slice(0, 100)
+  };
+  if (type === 'algorithm') player.algorithmId = String(value.algorithmId || '');
+  return player;
+}
+
+function makeSideStats() {
+  return {
+    moves: 0,
+    totalMs: 0,
+    maxElapsedMs: 0,
+    algorithmTotalMs: 0,
+    maxAlgorithmElapsedMs: 0
+  };
+}
+
+function makeStats() {
+  return { black: makeSideStats(), white: makeSideStats(), totalMs: 0, maxElapsedMs: 0 };
+}
+
+function makeBoard() {
+  const board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(0));
+  for (const stone of INITIAL) board[stone.row][stone.col] = stone.color;
+  return board;
+}
+
+function boardForMoves(moves) {
+  const board = makeBoard();
+  for (const move of moves) board[move.row][move.col] = move.color;
+  return board;
+}
+
+function parseColor(value) {
+  if (value === 1 || value === '1' || /^black$/i.test(value) || value === '黑') return 1;
+  if (value === 2 || value === '2' || /^white$/i.test(value) || value === '白') return 2;
+  return null;
+}
+
+function validateCoordinate(row, col, board) {
+  if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) {
+    throw new HttpError(400, 'INVALID_COORDINATE', `坐标必须是 0 到 11 的整数，收到 (${row}, ${col})。`);
+  }
+  if (board[row][col] !== 0) {
+    throw new HttpError(400, 'OCCUPIED', `坐标 (${row}, ${col}) 已有棋子。`);
+  }
+}
+
+function hasFive(board, row, col, color) {
+  const directions = [[0, 1], [1, 0], [1, 1], [1, -1]];
+  for (const [dr, dc] of directions) {
+    let count = 1;
+    for (const sign of [-1, 1]) {
+      let r = row + dr * sign;
+      let c = col + dc * sign;
+      while (r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE && board[r][c] === color) {
+        count++;
+        r += dr * sign;
+        c += dc * sign;
+      }
+    }
+    if (count >= 5) return true;
+  }
+  return false;
+}
+
+function appendMove(game, data, emitEvent = true) {
+  const key = colorKey(data.color);
+  const side = game.stats[key];
+  const elapsedMs = Math.round(finiteNumber(data.elapsedMs));
+  const move = {
+    row: data.row,
+    col: data.col,
+    color: data.color,
+    source: ['human', 'algorithm', 'import'].includes(data.source) ? data.source : 'import',
+    elapsedMs,
+    totalMs: side.totalMs + elapsedMs,
+    at: typeof data.at === 'string' && !Number.isNaN(Date.parse(data.at)) ? data.at : now()
+  };
+  game.moves.push(move);
+  side.moves++;
+  side.totalMs = move.totalMs;
+  side.maxElapsedMs = Math.max(side.maxElapsedMs, elapsedMs);
+  game.stats.totalMs = game.stats.black.totalMs + game.stats.white.totalMs;
+  game.stats.maxElapsedMs = Math.max(game.stats.black.maxElapsedMs, game.stats.white.maxElapsedMs);
+  game.updatedAt = now();
+  game.turnStartedAt = game.updatedAt;
+  if (emitEvent) game.events.push({ type: 'move', ...move });
+  return move;
+}
+
+function outcomeAt(board, moves) {
+  if (!moves.length) return null;
+  const last = moves[moves.length - 1];
+  if (hasFive(board, last.row, last.col, last.color)) {
+    return { winner: last.color, resultReason: 'five_in_a_row' };
+  }
+  if (moves.length === BOARD_SIZE * BOARD_SIZE - INITIAL.length) {
+    return { winner: 0, resultReason: 'draw' };
+  }
+  return null;
+}
+
+function initializeMoves(game, rawMoves) {
+  if (!Array.isArray(rawMoves)) throw new HttpError(400, 'INVALID_MOVES', 'moves 必须是数组。');
+  if (rawMoves.length > BOARD_SIZE * BOARD_SIZE - INITIAL.length) {
+    throw new HttpError(400, 'TOO_MANY_MOVES', '动态着法数量超过棋盘容量。');
+  }
+  const board = makeBoard();
+  let outcome = null;
+  for (let index = 0; index < rawMoves.length; index++) {
+    const raw = rawMoves[index];
+    if (!isObject(raw)) throw new HttpError(400, 'INVALID_MOVE', `第 ${index + 1} 手不是对象。`);
+    if (outcome) throw new HttpError(400, 'MOVES_AFTER_END', '终局之后不能再有着法。');
+    const row = raw.row;
+    const col = raw.col;
+    try {
+      validateCoordinate(row, col, board);
+    } catch (error) {
+      error.message = `第 ${index + 1} 手：${error.message}`;
+      throw error;
+    }
+    const expected = index % 2 + 1;
+    const color = raw.color === undefined || raw.color === null ? expected : parseColor(raw.color);
+    if (color !== expected) {
+      throw new HttpError(400, 'COLOR_ORDER', `第 ${index + 1} 手应由${expected === 1 ? '黑' : '白'}方落子。`);
+    }
+    appendMove(game, { ...raw, row, col, color }, false);
+    board[row][col] = color;
+    outcome = outcomeAt(board, game.moves);
+  }
+  return outcome;
+}
+
+function baseGame({ title, mode, black, white, moves, parentId = null, branchFrom = null }) {
+  if (!['human', 'ai'].includes(mode)) {
+    throw new HttpError(400, 'INVALID_MODE', "mode 必须是 'human' 或 'ai'。");
+  }
+  const timestamp = now();
+  const game = {
+    id: crypto.randomUUID(),
+    title: String(title || `五子棋对局 ${timestamp.slice(0, 10)}`).slice(0, 160),
+    mode,
+    status: 'playing',
+    winner: 0,
+    resultReason: null,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    parentId,
+    branchFrom,
+    black,
+    white,
+    initial: INITIAL.map(stone => ({ ...stone })),
+    moves: [],
+    events: [],
+    stats: makeStats(),
+    error: null,
+    turnStartedAt: timestamp
+  };
+  const outcome = initializeMoves(game, moves);
+  if (outcome) {
+    game.status = 'finished';
+    game.winner = outcome.winner;
+    game.resultReason = outcome.resultReason;
+  }
+  return game;
+}
+
+function runtimeFor(id) {
+  let runtime = runtimes.get(id);
+  if (!runtime) {
+    runtime = { controllers: {}, queue: Promise.resolve(), initializing: false };
+    runtimes.set(id, runtime);
+  }
+  return runtime;
+}
+
+function enqueueGame(game, operation) {
+  const runtime = runtimeFor(game.id);
+  const result = runtime.queue.then(operation, operation);
+  runtime.queue = result.catch(() => {});
+  return result;
+}
+
+function syncSessionStats(game, color, session) {
+  const stats = game.stats[colorKey(color)];
+  stats.algorithmTotalMs = session.totalMs;
+  stats.maxAlgorithmElapsedMs = session.maxElapsedMs;
+}
+
+function finishReason(error) {
+  switch (error.code) {
+    case 'TURN_TIMEOUT': return 'turn_timeout';
+    case 'TOTAL_TIMEOUT': return 'total_timeout';
+    case 'ILLEGAL_MOVE': return 'illegal_move';
+    case 'PROTOCOL_ERROR': return 'protocol_error';
+    default: return 'crash';
+  }
+}
+
+function gameError(error, color) {
+  return {
+    code: error.code || 'ENGINE_ERROR',
+    message: error.message || String(error),
+    color,
+    at: now()
+  };
+}
+
+async function closeRuntime(game, winner = game.winner) {
+  const runtime = runtimeFor(game.id);
+  const sessions = Object.values(runtime.controllers);
+  runtime.controllers = {};
+  await Promise.all(sessions.map(session => {
+    const endField = winner === 0 ? 0 : (winner === session.color ? 1 : 2);
+    return session.close(endField);
+  }));
+}
+
+async function deleteGame(game) {
+  return enqueueGame(game, async () => {
+    await closeRuntime(game, game.winner);
+    games.delete(game.id);
+    runtimes.delete(game.id);
+    await persistHistory();
+    return game.id;
+  });
+}
+
+async function finishGame(game, { status = 'finished', winner = 0, reason, error = null }) {
+  if (game.status !== 'playing') return;
+  game.status = status;
+  game.winner = winner;
+  game.resultReason = reason;
+  game.error = error;
+  game.updatedAt = now();
+  game.events.push({
+    type: status === 'finished' ? 'finished' : 'error',
+    winner,
+    reason,
+    error,
+    at: game.updatedAt
+  });
+  await closeRuntime(game, winner);
+  await persistHistory();
+}
+
+async function finishByAlgorithmFault(game, color, error) {
+  syncSessionStats(game, color, error.session || runtimeFor(game.id).controllers[color] || { totalMs: 0, maxElapsedMs: 0 });
+  const normalized = error instanceof EngineError ? error : new EngineError('ENGINE_ERROR', error.message || String(error));
+  normalized.session = normalized.session || runtimeFor(game.id).controllers[color];
+  if (normalized.session) syncSessionStats(game, color, normalized.session);
+  await finishGame(game, {
+    winner: otherColor(color),
+    reason: finishReason(normalized),
+    error: gameError(normalized, color)
+  });
+}
+
+class EngineSession {
+  constructor(algorithm, game, color) {
+    this.algorithm = algorithm;
+    this.game = game;
+    this.color = color;
+    this.totalMs = 0;
+    this.maxElapsedMs = 0;
+    this.waiters = [];
+    this.stderr = '';
+    this.closing = false;
+    this.exited = false;
+    this.exitInfo = null;
+    this.onExit = null;
+    this.child = spawn(algorithmExePath(algorithm), [], {
+      cwd: path.dirname(algorithmExePath(algorithm)),
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    this.child.stdin.on('error', error => {
+      this.lastError = error;
+      this.rejectWaiters(new EngineError('ENGINE_CLOSED', `算法 stdin 已关闭：${error.message}`, { session: this }));
+    });
+    this.child.stderr.on('data', chunk => {
+      if (this.stderr.length < 65536) this.stderr += chunk.toString('utf8');
+    });
+    this.rl = readline.createInterface({ input: this.child.stdout, crlfDelay: Infinity });
+    this.rl.on('line', line => this.receiveLine(line));
+    this.closed = new Promise(resolve => {
+      this.child.once('close', (code, signal) => {
+        this.exited = true;
+        this.exitInfo = { code, signal };
+        const error = this.failure || new EngineError('ENGINE_CLOSED', `算法进程已退出（code=${code}, signal=${signal}）。${this.stderr.trim()}`, {
+          session: this,
+          exitCode: code,
+          signal
+        });
+        this.rejectWaiters(error);
+        if (this.onExit) this.onExit(error);
+        resolve();
+      });
+    });
+    this.child.once('error', error => {
+      this.lastError = error;
+      this.rejectWaiters(new EngineError('ENGINE_CLOSED', `无法运行算法进程：${error.message}`, { session: this }));
+    });
+  }
+
+  receiveLine(raw) {
+    const line = raw.trim();
+    if (!line) return;
+    if (/^DEBUG(?:\s|$)/i.test(line)) {
+      this.game.events.push({ type: 'algorithmDebug', color: this.color, message: line.replace(/^DEBUG\s?/i, ''), at: now() });
+      return;
+    }
+    const waiter = this.waiters.shift();
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(line);
+    } else {
+      this.failure = new EngineError('PROTOCOL_ERROR', `算法在未等待响应时输出：${line}`, { session: this });
+      killProcessTree(this.child);
+    }
+  }
+
+  rejectWaiters(error) {
+    for (const waiter of this.waiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+  }
+
+  nextLine(timeoutMs) {
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.exited) {
+      return Promise.reject(new EngineError('ENGINE_CLOSED', `算法进程已退出。${this.stderr.trim()}`, { session: this }));
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+        killProcessTree(this.child);
+        reject(new EngineError('PROTOCOL_TIMEOUT', `等待算法输出超过 ${timeoutMs} ms。`, { session: this }));
+      }, timeoutMs);
+      this.waiters.push(waiter);
+    });
+  }
+
+  write(line) {
+    if (this.exited || this.closing) {
+      return Promise.reject(new EngineError('ENGINE_CLOSED', '算法进程不可写。', { session: this }));
+    }
+    return new Promise((resolve, reject) => {
+      this.child.stdin.write(line, 'utf8', error => {
+        if (error) reject(new EngineError('ENGINE_CLOSED', `写入算法失败：${error.message}`, { session: this }));
+        else resolve();
+      });
+    });
+  }
+
+  async request(command, timeoutMs) {
+    const response = this.nextLine(timeoutMs);
+    try {
+      await this.write(command);
+    } catch (error) {
+      this.rejectWaiters(error);
+      await response.catch(() => {});
+      throw error;
+    }
+    return response;
+  }
+
+  async start() {
+    let line;
+    try {
+      line = await this.request(`START ${this.color}\n`, START_TIMEOUT_MS);
+    } catch (error) {
+      if (error.code === 'PROTOCOL_TIMEOUT') {
+        error.code = 'START_TIMEOUT';
+        error.message = 'START 握手超过 1 秒。';
+      }
+      error.session = this;
+      throw error;
+    }
+    if (line !== 'OK') {
+      throw new EngineError('PROTOCOL_ERROR', `START 应返回 OK，实际返回：${line}`, { session: this });
+    }
+  }
+
+  async place(row, col) {
+    await this.write(`PLACE ${row} ${col}\n`);
+  }
+
+  async turn() {
+    const remaining = TOTAL_TIMEOUT_MS - this.totalMs;
+    if (remaining <= 0) {
+      throw new EngineError('TOTAL_TIMEOUT', '算法总耗时已超过 90 秒。', { session: this });
+    }
+    const timeout = Math.min(TURN_TIMEOUT_MS, remaining);
+    const started = Date.now();
+    let line;
+    try {
+      line = await this.request('TURN\n', timeout);
+    } catch (error) {
+      const elapsed = Date.now() - started;
+      this.totalMs += elapsed;
+      this.maxElapsedMs = Math.max(this.maxElapsedMs, elapsed);
+      if (error.code === 'PROTOCOL_TIMEOUT') {
+        error.code = timeout < TURN_TIMEOUT_MS ? 'TOTAL_TIMEOUT' : 'TURN_TIMEOUT';
+        error.message = timeout < TURN_TIMEOUT_MS ? '算法总耗时超过 90 秒。' : '单手提子超过 2 秒。';
+      }
+      error.session = this;
+      error.elapsedMs = elapsed;
+      throw error;
+    }
+    const elapsedMs = Date.now() - started;
+    this.totalMs += elapsedMs;
+    this.maxElapsedMs = Math.max(this.maxElapsedMs, elapsedMs);
+    if (elapsedMs > TURN_TIMEOUT_MS) {
+      throw new EngineError('TURN_TIMEOUT', `单手耗时 ${elapsedMs} ms，超过 2 秒。`, { session: this, elapsedMs });
+    }
+    if (this.totalMs > TOTAL_TIMEOUT_MS) {
+      throw new EngineError('TOTAL_TIMEOUT', `算法总耗时 ${this.totalMs} ms，超过 90 秒。`, { session: this, elapsedMs });
+    }
+    const match = /^(-?\d+)\s+(-?\d+)$/.exec(line);
+    if (!match) {
+      throw new EngineError('PROTOCOL_ERROR', `TURN 应返回 row col，实际返回：${line}`, { session: this, elapsedMs });
+    }
+    return { row: Number(match[1]), col: Number(match[2]), elapsedMs, totalMs: this.totalMs };
+  }
+
+  async close(endField = 0) {
+    if (this.exited) return;
+    this.closing = true;
+    this.rejectWaiters(new EngineError('ENGINE_CLOSED', '算法会话已关闭。', { session: this }));
+    try {
+      if (this.child.stdin.writable) this.child.stdin.end(`END ${endField}\n`);
+    } catch {}
+    const timer = setTimeout(() => killProcessTree(this.child), 300);
+    await this.closed;
+    clearTimeout(timer);
+  }
+}
+
+async function synchronizeSession(session, moves) {
+  let syncElapsed = 0;
+  for (let index = 0; index < moves.length; index++) {
+    const expected = moves[index];
+    if (expected.color !== session.color) {
+      await session.place(expected.row, expected.col);
+      continue;
+    }
+    let actual;
+    try {
+      actual = await session.turn();
+    } catch (error) {
+      error.message = `同步第 ${index + 1} 手失败：${error.message}`;
+      throw error;
+    }
+    syncElapsed += actual.elapsedMs;
+    if (actual.row !== expected.row || actual.col !== expected.col) {
+      const error = new HttpError(409, 'SYNC_MISMATCH',
+        `同步第 ${index + 1} 手不一致：历史坐标为 (${expected.row}, ${expected.col})，算法实际返回 (${actual.row}, ${actual.col})。原始协议无法强制写入己方历史着法，请尝试原算法或从可复现步分支。`,
+        {
+          game: session.game,
+          details: { moveIndex: index, expected: { row: expected.row, col: expected.col }, actual: { row: actual.row, col: actual.col } }
+        });
+      error.session = session;
+      throw error;
+    }
+  }
+  return syncElapsed;
+}
+
+function attachExitHandler(game, color, session) {
+  session.onExit = error => {
+    if (session.closing || game.status !== 'playing') return;
+    enqueueGame(game, async () => {
+      if (game.status === 'playing' && !runtimeFor(game.id).initializing) {
+        await finishByAlgorithmFault(game, color, error);
+      }
+    }).catch(error => console.error('处理算法退出失败：', error));
+  };
+  if (session.exited && !session.closing && game.status === 'playing') {
+    session.onExit(session.failure || new EngineError('ENGINE_CLOSED', '算法进程在初始化后已经退出。', { session }));
+  }
+}
+
+async function createGame(options) {
+  const black = await resolvePlayer(options.black, 1);
+  const white = await resolvePlayer(options.white, 2);
+  const game = baseGame({
+    title: options.title,
+    mode: options.mode,
+    black,
+    white,
+    moves: options.moves || [],
+    parentId: options.parentId || null,
+    branchFrom: options.branchFrom ?? null
+  });
+  game.events.push({
+    type: options.parentId ? 'branched' : 'created',
+    parentId: game.parentId,
+    branchFrom: game.branchFrom,
+    at: now()
+  });
+  games.set(game.id, game);
+  const runtime = runtimeFor(game.id);
+  runtime.initializing = true;
+  await persistHistory();
+  if (game.status === 'finished') {
+    runtime.initializing = false;
+    return game;
+  }
+
+  let initializingColor = null;
+  let session = null;
+  try {
+    for (const color of [1, 2]) {
+      const player = color === 1 ? black : white;
+      if (player.type !== 'algorithm') continue;
+      initializingColor = color;
+      const algorithm = algorithms.get(player.algorithmId);
+      session = new EngineSession(algorithm, game, color);
+      runtime.controllers[color] = session;
+      await session.start();
+      const syncElapsed = await synchronizeSession(session, game.moves);
+      syncSessionStats(game, color, session);
+      game.events.push({ type: 'algorithmReady', color, algorithmId: algorithm.id, syncElapsedMs: syncElapsed, at: now() });
+    }
+  } catch (error) {
+    if (error.code === 'SYNC_MISMATCH') {
+      syncSessionStats(game, initializingColor, error.session || session);
+      game.status = 'error';
+      game.resultReason = 'sync_mismatch';
+      game.error = gameError(error, initializingColor);
+      game.updatedAt = now();
+      game.events.push({ type: 'error', reason: 'sync_mismatch', error: game.error, at: game.updatedAt });
+      await closeRuntime(game);
+      await persistHistory();
+      error.extra.game = game;
+      throw error;
+    }
+    runtime.initializing = false;
+    await finishByAlgorithmFault(game, initializingColor || 1, error);
+    return game;
+  }
+  runtime.initializing = false;
+  for (const color of [1, 2]) {
+    const active = runtime.controllers[color];
+    if (active) attachExitHandler(game, color, active);
+  }
+  await persistHistory();
+  return game;
+}
+
+function currentColor(game) {
+  return game.moves.length % 2 + 1;
+}
+
+function assertPlaying(game) {
+  if (game.status !== 'playing') throw new HttpError(409, 'GAME_NOT_PLAYING', '对局已结束或处于错误状态。');
+  if (runtimeFor(game.id).initializing) throw new HttpError(409, 'GAME_INITIALIZING', '对局仍在初始化算法进程。');
+}
+
+async function notifyOpponent(game, color, row, col) {
+  const opponent = otherColor(color);
+  const player = opponent === 1 ? game.black : game.white;
+  if (player.type !== 'algorithm') return;
+  const session = runtimeFor(game.id).controllers[opponent];
+  if (!session) {
+    throw new EngineError('ENGINE_CLOSED', '对手算法没有活动进程；导入记录请先创建分支。');
+  }
+  await session.place(row, col);
+}
+
+async function applyLiveMove(game, color, data) {
+  const board = boardForMoves(game.moves);
+  validateCoordinate(data.row, data.col, board);
+  const move = appendMove(game, {
+    row: data.row,
+    col: data.col,
+    color,
+    source: data.source,
+    elapsedMs: data.elapsedMs,
+    at: now()
+  });
+  board[move.row][move.col] = color;
+  const outcome = outcomeAt(board, game.moves);
+  if (outcome) {
+    await finishGame(game, { winner: outcome.winner, reason: outcome.resultReason });
+    return move;
+  }
+  try {
+    await notifyOpponent(game, color, move.row, move.col);
+  } catch (error) {
+    await finishByAlgorithmFault(game, otherColor(color), error);
+    return move;
+  }
+  await persistHistory();
+  return move;
+}
+
+async function humanMove(game, body) {
+  return enqueueGame(game, async () => {
+    assertPlaying(game);
+    const color = currentColor(game);
+    const player = color === 1 ? game.black : game.white;
+    if (player.type !== 'human') throw new HttpError(409, 'NOT_HUMAN_TURN', '当前回合不是人类玩家。');
+    if (!isObject(body)) throw new HttpError(400, 'INVALID_BODY', '请求体必须是 JSON 对象。');
+    const started = Date.parse(game.turnStartedAt || game.updatedAt);
+    const elapsedMs = Number.isFinite(started) ? Math.max(0, Date.now() - started) : 0;
+    await applyLiveMove(game, color, { row: body.row, col: body.col, source: 'human', elapsedMs });
+    return game;
+  });
+}
+
+async function algorithmTurn(game) {
+  return enqueueGame(game, async () => {
+    assertPlaying(game);
+    const color = currentColor(game);
+    const player = color === 1 ? game.black : game.white;
+    if (player.type !== 'algorithm') throw new HttpError(409, 'NOT_ALGORITHM_TURN', '当前回合不是算法玩家。');
+    const session = runtimeFor(game.id).controllers[color];
+    if (!session) {
+      throw new HttpError(409, 'NO_ACTIVE_PROCESS', '该记录没有活动算法进程，请创建分支后继续。');
+    }
+    let move;
+    try {
+      move = await session.turn();
+      syncSessionStats(game, color, session);
+    } catch (error) {
+      await finishByAlgorithmFault(game, color, error);
+      return game;
+    }
+    const board = boardForMoves(game.moves);
+    if (!Number.isInteger(move.row) || !Number.isInteger(move.col) || move.row < 0 || move.row >= BOARD_SIZE || move.col < 0 || move.col >= BOARD_SIZE || board[move.row][move.col] !== 0) {
+      const error = new EngineError('ILLEGAL_MOVE', `算法返回非法落子 (${move.row}, ${move.col})。`, { session });
+      await finishByAlgorithmFault(game, color, error);
+      return game;
+    }
+    await applyLiveMove(game, color, { row: move.row, col: move.col, source: 'algorithm', elapsedMs: move.elapsedMs });
+    return game;
+  });
+}
+
+async function branchGame(original, body) {
+  if (!isObject(body) || !Number.isInteger(body.cursor)) {
+    throw new HttpError(400, 'INVALID_CURSOR', 'cursor 必须是整数。');
+  }
+  const snapshot = await enqueueGame(original, async () => {
+    if (body.cursor < 0 || body.cursor > original.moves.length) {
+      throw new HttpError(400, 'INVALID_CURSOR', `cursor 必须在 0 到 ${original.moves.length} 之间。`);
+    }
+    return clone(original.moves.slice(0, body.cursor));
+  });
+  return createGame({
+    mode: body.mode,
+    black: body.black,
+    white: body.white,
+    title: body.title || `${original.title} - 分支 ${body.cursor}`,
+    moves: snapshot,
+    parentId: original.id,
+    branchFrom: body.cursor
+  });
+}
+
+async function resignGame(game, body) {
+  return enqueueGame(game, async () => {
+    assertPlaying(game);
+    const color = isObject(body) ? parseColor(body.color) : null;
+    if (!color) throw new HttpError(400, 'INVALID_COLOR', 'color 必须是 1/2 或 black/white。');
+    await finishGame(game, {
+      winner: otherColor(color),
+      reason: 'resign',
+      error: { code: 'RESIGNED', message: `${color === 1 ? '黑' : '白'}方认输。`, color, at: now() }
+    });
+    return game;
+  });
+}
+
+function parseTextLog(text) {
+  const moves = [];
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
+    let line = lines[lineNumber].replace(/\/\/.*$/, '').replace(/#.*$/, '').replace(/;.*$/, '').trim();
+    if (!line || /^DEBUG(?:\s|$)/i.test(line) || /^(?:START|END|OK)(?:\s|$)/i.test(line)) continue;
+    line = line.replace(/[,，:：]/g, ' ').trim();
+    let match = /^(BLACK|WHITE|黑|白)\s+(-?\d+)\s+(-?\d+)\s*$/i.exec(line);
+    if (match) {
+      moves.push({ color: parseColor(match[1]), row: Number(match[2]), col: Number(match[3]) });
+      continue;
+    }
+    match = /^(?:PLACE|TURN)\s+(-?\d+)\s+(-?\d+)\s*$/i.exec(line);
+    if (match) {
+      moves.push({ row: Number(match[1]), col: Number(match[2]) });
+      continue;
+    }
+    match = /^(-?\d+)\s+(-?\d+)\s*$/.exec(line);
+    if (match) {
+      moves.push({ row: Number(match[1]), col: Number(match[2]) });
+      continue;
+    }
+    throw new HttpError(400, 'INVALID_LOG_LINE', `无法解析日志第 ${lineNumber + 1} 行：${lines[lineNumber]}`);
+  }
+  return { moves };
+}
+
+function parseImport(log) {
+  if (isObject(log) || Array.isArray(log)) return Array.isArray(log) ? { moves: log } : log;
+  if (typeof log !== 'string') throw new HttpError(400, 'INVALID_LOG', 'log 必须是 JSON 对象或文本字符串。');
+  const text = log.trim();
+  if (!text) throw new HttpError(400, 'EMPTY_LOG', '导入日志不能为空。');
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text);
+      return Array.isArray(parsed) ? { moves: parsed } : parsed;
+    } catch (error) {
+      throw new HttpError(400, 'INVALID_IMPORT_JSON', `导入 JSON 无法解析：${error.message}`);
+    }
+  }
+  return parseTextLog(text);
+}
+
+async function importGame(body) {
+  if (!isObject(body) || !('log' in body)) throw new HttpError(400, 'LOG_REQUIRED', '请求体必须包含 log。');
+  let parsed = parseImport(body.log);
+  if (isObject(parsed.game)) parsed = parsed.game;
+  if (!isObject(parsed) || !Array.isArray(parsed.moves)) {
+    throw new HttpError(400, 'MOVES_REQUIRED', '导入内容必须包含 moves 数组或可识别的坐标日志。');
+  }
+  const players = isObject(parsed.players) ? parsed.players : {};
+  const black = importedPlayer(parsed.black || players.black, 1);
+  const white = importedPlayer(parsed.white || players.white, 2);
+  const mode = ['human', 'ai'].includes(parsed.mode) ? parsed.mode : 'human';
+  const filenameTitle = typeof body.filename === 'string' ? path.basename(body.filename).replace(/\.[^.]+$/, '') : '';
+  const game = baseGame({
+    title: parsed.title || filenameTitle || `导入对局 ${now().slice(0, 10)}`,
+    mode,
+    black,
+    white,
+    moves: parsed.moves,
+    parentId: typeof parsed.parentId === 'string' ? parsed.parentId : null,
+    branchFrom: Number.isInteger(parsed.branchFrom) ? parsed.branchFrom : null
+  });
+  const derivedWinner = game.winner;
+  const derivedReason = game.resultReason;
+  const explicitStatus = ['playing', 'finished', 'error'].includes(parsed.status) ? parsed.status : null;
+  game.status = explicitStatus || 'finished';
+  game.winner = [0, 1, 2].includes(parsed.winner) ? parsed.winner : derivedWinner;
+  game.resultReason = typeof parsed.resultReason === 'string'
+    ? parsed.resultReason
+    : derivedReason || (game.status === 'finished' ? 'imported' : null);
+  game.error = isObject(parsed.error) ? parsed.error : null;
+  if (Array.isArray(parsed.events)) {
+    game.events = parsed.events.filter(isObject).map(event => clone(event));
+  }
+  game.events.push({ type: 'imported', filename: body.filename || null, at: now() });
+  game.updatedAt = now();
+  games.set(game.id, game);
+  runtimeFor(game.id);
+  await persistHistory();
+  return game;
+}
+
+function exportGame(game) {
+  return {
+    schema: 'gomoku-arena-game-v1',
+    id: game.id,
+    title: game.title,
+    mode: game.mode,
+    status: game.status,
+    winner: game.winner,
+    resultReason: game.resultReason,
+    createdAt: game.createdAt,
+    updatedAt: game.updatedAt,
+    parentId: game.parentId,
+    branchFrom: game.branchFrom,
+    initial: game.initial,
+    moves: game.moves,
+    players: { black: game.black, white: game.white },
+    black: game.black,
+    white: game.white,
+    timings: game.stats,
+    stats: game.stats,
+    events: game.events,
+    error: game.error
+  };
+}
+
+function getGame(id) {
+  const game = games.get(id);
+  if (!game) throw new HttpError(404, 'GAME_NOT_FOUND', `未找到对局 ${id}。`);
+  return game;
+}
+
+async function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let tooLarge = false;
+    const chunks = [];
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > MAX_JSON_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+      } else if (!tooLarge) {
+        chunks.push(chunk);
+      }
+    });
+    req.on('end', () => {
+      if (tooLarge) {
+        reject(new HttpError(413, 'JSON_TOO_LARGE', 'JSON 请求体不能超过 2 MB。'));
+        return;
+      }
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (!text.trim()) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(text));
+      } catch (error) {
+        reject(new HttpError(400, 'INVALID_JSON', `JSON 请求体无法解析：${error.message}`));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, value, headers = {}) {
+  const body = JSON.stringify(value);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    ...headers
+  });
+  res.end(body);
+}
+
+function sendError(res, error) {
+  const status = error instanceof HttpError ? error.status : 500;
+  const code = error.code || 'INTERNAL_ERROR';
+  const message = status === 500 && !(error instanceof HttpError) ? '服务器内部错误。' : error.message;
+  const body = { error: { code, message }, ...(error.extra || {}) };
+  if (status === 500) console.error(error);
+  sendJson(res, status, body);
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8'
+};
+
+async function publicRealPath() {
+  if (!publicRealPathPromise) publicRealPathPromise = fsp.realpath(PUBLIC_DIR);
+  return publicRealPathPromise;
+}
+
+function insideDirectory(root, candidate) {
+  return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+async function serveStatic(req, res, pathname) {
+  if (!['GET', 'HEAD'].includes(req.method)) {
+    throw new HttpError(405, 'METHOD_NOT_ALLOWED', '静态资源只支持 GET/HEAD。');
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    throw new HttpError(400, 'INVALID_PATH', 'URL 路径编码无效。');
+  }
+  if (decoded.includes('\0')) throw new HttpError(400, 'INVALID_PATH', 'URL 路径无效。');
+  if (decoded === '/') decoded = '/index.html';
+  const root = await publicRealPath();
+  const lexicalRoot = path.resolve(PUBLIC_DIR);
+  let file = path.resolve(lexicalRoot, `.${decoded}`);
+  if (!insideDirectory(lexicalRoot, file)) throw new HttpError(403, 'FORBIDDEN_PATH', '禁止访问该路径。');
+  let stat;
+  try {
+    stat = await fsp.stat(file);
+    if (stat.isDirectory()) {
+      file = path.join(file, 'index.html');
+      stat = await fsp.stat(file);
+    }
+    if (!stat.isFile()) throw new Error('not a file');
+    const realFile = await fsp.realpath(file);
+    if (!insideDirectory(root, realFile)) throw new HttpError(403, 'FORBIDDEN_PATH', '禁止访问该路径。');
+    file = realFile;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(404, 'STATIC_NOT_FOUND', '静态资源不存在。');
+  }
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff'
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(file);
+    stream.on('error', reject);
+    stream.on('end', resolve);
+    stream.pipe(res);
+  });
+}
+
+async function handleApi(req, res, url) {
+  const pathname = url.pathname;
+  if (req.method === 'GET' && pathname === '/api/health') {
+    sendJson(res, 200, { ok: true, service: 'gomoku-arena', compiler: await getCompilerVersion(), node: process.version });
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/api/algorithms') {
+    await ensureBuiltIns();
+    sendJson(res, 200, { algorithms: Array.from(algorithms.values()).map(publicAlgorithm) });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/algorithms') {
+    const result = await uploadAlgorithm(await readJson(req));
+    sendJson(res, 201, result);
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/api/history') {
+    sendJson(res, 200, { games: Array.from(games.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/games/import') {
+    const game = await importGame(await readJson(req));
+    sendJson(res, 201, { game });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/games') {
+    const body = await readJson(req);
+    if (!isObject(body)) throw new HttpError(400, 'INVALID_BODY', '请求体必须是 JSON 对象。');
+    const game = await createGame(body);
+    sendJson(res, 201, { game });
+    return;
+  }
+
+  let match = /^\/api\/games\/([^/]+)\/export$/.exec(pathname);
+  if (match && req.method === 'GET') {
+    const game = getGame(decodeURIComponent(match[1]));
+    const filename = `${String(game.title).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60) || game.id}.json`;
+    sendJson(res, 200, exportGame(game), {
+      'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    });
+    return;
+  }
+  match = /^\/api\/games\/([^/]+)\/human$/.exec(pathname);
+  if (match && req.method === 'POST') {
+    const game = getGame(decodeURIComponent(match[1]));
+    sendJson(res, 200, { game: await humanMove(game, await readJson(req)) });
+    return;
+  }
+  match = /^\/api\/games\/([^/]+)\/turn$/.exec(pathname);
+  if (match && req.method === 'POST') {
+    const game = getGame(decodeURIComponent(match[1]));
+    sendJson(res, 200, { game: await algorithmTurn(game) });
+    return;
+  }
+  match = /^\/api\/games\/([^/]+)\/branch$/.exec(pathname);
+  if (match && req.method === 'POST') {
+    const game = getGame(decodeURIComponent(match[1]));
+    sendJson(res, 201, { game: await branchGame(game, await readJson(req)) });
+    return;
+  }
+  match = /^\/api\/games\/([^/]+)\/resign$/.exec(pathname);
+  if (match && req.method === 'POST') {
+    const game = getGame(decodeURIComponent(match[1]));
+    sendJson(res, 200, { game: await resignGame(game, await readJson(req)) });
+    return;
+  }
+  match = /^\/api\/games\/([^/]+)$/.exec(pathname);
+  if (match && req.method === 'GET') {
+    sendJson(res, 200, { game: getGame(decodeURIComponent(match[1])) });
+    return;
+  }
+  if (match && req.method === 'DELETE') {
+    const game = getGame(decodeURIComponent(match[1]));
+    const id = await deleteGame(game);
+    sendJson(res, 200, { ok: true, id });
+    return;
+  }
+  throw new HttpError(404, 'API_NOT_FOUND', 'API 路径不存在。');
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${HOST}:${PORT}`);
+    if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
+    else await serveStatic(req, res, url.pathname);
+  } catch (error) {
+    if (!res.headersSent) sendError(res, error);
+    else if (!res.writableEnded) res.destroy(error);
+  }
+});
+
+server.requestTimeout = 300000;
+server.headersTimeout = 15000;
+
+async function shutdown() {
+  for (const runtime of runtimes.values()) {
+    const sessions = Object.values(runtime.controllers);
+    runtime.controllers = {};
+    await Promise.all(sessions.map(session => session.close(0)));
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+loadState().then(() => {
+  server.listen(PORT, HOST, () => {
+    console.log(`Gomoku Arena listening on http://${HOST}:${PORT}`);
+  });
+}).catch(error => {
+  console.error('启动失败：', error);
+  process.exitCode = 1;
+});
