@@ -9,7 +9,7 @@
     <img alt="Dependencies" src="https://img.shields.io/badge/npm_dependencies-0-c6a96b?style=flat-square" />
   </p>
   <p>
-    <a href="GomokuArena.exe"><strong>下载 Windows 启动器</strong></a>
+    <a href="https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest"><strong>下载 Windows 启动器</strong></a>
     ·
     <a href="#快速开始">快速开始</a>
     ·
