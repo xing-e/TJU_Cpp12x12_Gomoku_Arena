@@ -728,6 +728,55 @@ async function exportFilteredHistory() {
   }
 }
 
+async function deleteFilteredHistory() {
+  const filters = currentHistoryFilters();
+  const games = filteredHistory(filters);
+  if (!games.length) { toast('当前筛选没有可删除的对局。', 'error'); return; }
+  const running = games.filter(game => game.status === 'playing').length;
+  const noFilters = !filters.query && filters.mode === 'all' && filters.result === 'all' && filters.algorithm === 'all';
+  const detail = [
+    noFilters
+      ? `当前没有任何筛选条件，将删除全部 ${games.length} 局对局。`
+      : `确定删除当前筛选列出的 ${games.length} 局对局吗？`,
+    '',
+    ...(running ? [`其中 ${running} 局仍在进行，删除会立即终止其算法进程。`, ''] : []),
+    '将同时移除这些对局的历史记录与复盘数据，且无法撤销。',
+    '删除前会自动在 data/backups/ 生成完整备份，可用于人工恢复。',
+    '未列出的分支对局会保留，但其父对局链接将失效。'
+  ].join('\n');
+  if (!window.confirm(detail)) return;
+
+  const button = $('#delete-filtered-games');
+  const exportButton = $('#export-algorithm-games');
+  button.disabled = true;
+  exportButton.disabled = true;
+  try {
+    const payload = {
+      q: filters.query,
+      mode: filters.mode,
+      result: filters.result,
+      algorithm: filters.algorithm,
+      confirmAll: noFilters
+    };
+    const result = await api('/api/history/delete', { method: 'POST', body: JSON.stringify(payload) });
+    const removed = new Set(result.ids || games.map(game => game.id));
+    state.history = state.history.filter(game => !removed.has(game.id));
+    if (state.game && removed.has(state.game.id)) {
+      stopAuto(); stopReplay();
+      state.game = null;
+      state.cursor = 0;
+      renderAll();
+    }
+    renderHistory();
+    const backup = result.backup ? `，备份：${result.backup}` : '';
+    toast(`已删除 ${result.deleted ?? removed.size} 局对局，剩余 ${state.history.length} 条记录${backup}。`, 'success', 8000);
+  } catch (error) {
+    toast(error.message, 'error', 6000);
+  } finally {
+    renderHistory();
+  }
+}
+
 async function deleteHistoryGame(id) {  const game = state.history.find(item => item.id === id);
   if (!game) return;
   if (!window.confirm(`确定删除对局“${game.title}”吗？\n此操作只删除该条历史记录，且无法撤销。`)) return;
@@ -835,6 +884,13 @@ function renderHistory() {
   exportButton.title = filtered.length ? describeHistoryFilters(filters, filtered.length) : '当前筛选没有可导出的对局';
   $('#export-count').textContent = filtered.length;
   $('#export-count').hidden = !filtered.length;
+  const deleteButton = $('#delete-filtered-games');
+  deleteButton.disabled = !filtered.length;
+  deleteButton.title = filtered.length
+    ? `删除当前筛选列出的 ${filtered.length} 局对局（不可撤销）`
+    : '当前筛选没有可删除的对局';
+  $('#delete-count').textContent = filtered.length;
+  $('#delete-count').hidden = !filtered.length;
   $('#history-list').innerHTML = filtered.length ? `<div class="history-header"><span>对局</span><span>双方</span><span>结果</span><span>手数</span><span>更新时间</span><span></span></div>${filtered.map(game => `<div class="history-row">
     <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${MODE_LABEL[game.mode] || '对局'} · ${escapeHtml(game.id.slice(0, 13))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
     <div class="history-players"><span>黑 · ${escapeHtml(game.black.name)}</span><span>白 · ${escapeHtml(game.white.name)}</span></div>
@@ -888,6 +944,7 @@ function bindEvents() {
     const deleteAlgorithmButton = event.target.closest('[data-delete-algo]');
     if (deleteAlgorithmButton && !deleteAlgorithmButton.disabled) { deleteAlgorithm(deleteAlgorithmButton.dataset.deleteAlgo); return; }
     if (event.target.closest('#export-algorithm-games')) { exportFilteredHistory(); return; }
+    if (event.target.closest('#delete-filtered-games')) { deleteFilteredHistory(); return; }
     const replay = event.target.closest('[data-replay-id]');
     if (replay) { loadGame(replay.dataset.replayId, false); return; }
     const endgame = event.target.closest('[data-endgame-id]');

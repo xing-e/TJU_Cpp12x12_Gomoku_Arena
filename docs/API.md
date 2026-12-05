@@ -107,6 +107,7 @@ BASE='http://127.0.0.1:4173'
 | DELETE | `/api/algorithms/:id` | 200 | 删除本地导入的算法及其源码、编译产物 |
 | GET | `/api/history` | 200 | 全部历史对局，按更新时间倒序 |
 | GET | `/api/history/export` | 200 | 下载历史对局集合，支持关键词/模式/结果/算法组合筛选 |
+| POST | `/api/history/delete` | 200 | 删除当前筛选命中的历史对局，删除前自动备份 |
 | POST | `/api/games` | 201 | 创建对局 |
 | POST | `/api/games/import` | 201 | 导入文本或 JSON 对局日志 |
 | GET | `/api/games/:id` | 200 | 获取单个对局完整内存记录 |
@@ -529,6 +530,64 @@ curl -OJ "$BASE/api/history/export?q=a11&mode=ai&result=2"
 ```
 
 `algorithm` 为空时 `algorithm` 与 `participation` 为 `null`，`games` 为按其他筛选条件过滤后的对局；`filter` 会如实回显生效条件，未使用的字段为 `null`。`participation.wins/losses/draws` 只统计已结束对局，`unfinished` 包含进行中与错误中断，`asBlack/asWhite` 为所选算法参与的全部对局数。
+
+### 6.5 `POST /api/history/delete`
+
+按与 6.4 完全相同的筛选语义批量删除历史对局，对应历史页的“删除下列对局”。
+
+请求体：
+
+```json
+{
+  "q": "a11",
+  "mode": "ai",
+  "result": "2",
+  "algorithm": "id:algo-xxxx",
+  "confirmAll": false
+}
+```
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `q` | 否 | 关键词，匹配标题、ID、黑方名称、白方名称，不区分大小写 |
+| `mode` | 否 | `human` / `ai` / `local`；`all` 或省略表示全部模式 |
+| `result` | 否 | `1` 黑胜 / `2` 白胜 / `0` 和棋或未完；`all` 或省略表示全部结果 |
+| `algorithm` | 否 | 算法参与者键：`id:<id>` 或 `name:<算法名>`；`all` 或省略表示不限制 |
+| `confirmAll` | 否 | 仅在完全没有筛选条件时必须为 `true`，用于确认删除全部历史 |
+
+```bash
+# 删除“算法对局 + 白方胜 + 关键词 a11”命中的对局
+curl -X POST "$BASE/api/history/delete" \
+  -H 'Content-Type: application/json' \
+  -d '{"q":"a11","mode":"ai","result":"2"}'
+
+# 删除全部历史（必须显式确认）
+curl -X POST "$BASE/api/history/delete" \
+  -H 'Content-Type: application/json' \
+  -d '{"confirmAll":true}'
+```
+
+响应：
+
+```json
+{
+  "ok": true,
+  "deleted": 2,
+  "ids": ["对局 ID"],
+  "backup": "history-deleted-20261205230000-2games-ab12cd.json",
+  "filter": { "algorithm": null, "mode": "ai", "result": "2", "query": "a11" },
+  "remaining": 1
+}
+```
+
+删除行为：
+
+- 删除前会把本次命中的**完整对局数据**写入 `data/backups/`，文件为 `history-deleted-<时间戳>-<局数>games-<随机后缀>.json`，可直接作为导入日志恢复。
+- 命中 0 局时返回 `deleted: 0`，不生成备份，不修改数据。
+- 完全没有筛选条件且未传 `confirmAll: true` 时返回 `400 FILTER_REQUIRED`，避免误删全部历史。
+- 对局若仍在进行，会先向算法发送 `END` 并关闭进程，再移除记录；对应算法不会被删除，历史中的其他对局不受影响。
+- 删除只作用于命中记录，未命中的分支对局仍保留，但其 `parentId` 指向的原局可能已不存在。
+- 单局删除仍使用 `DELETE /api/games/:id`。
 
 ## 7. 落子、算法回合与认输
 

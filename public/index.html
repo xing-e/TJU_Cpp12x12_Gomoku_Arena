@@ -192,6 +192,7 @@
         <select id="history-result" aria-label="筛选结果"><option value="all">全部结果</option><option value="1">黑方胜</option><option value="2">白方胜</option><option value="0">和棋 / 未完</option></select>
         <select id="history-algorithm" aria-label="按算法筛选" title="只看某一算法参与的对局"><option value="all">全部算法</option></select>
         <button id="export-algorithm-games" class="button button-outline button-small history-export" title="导出当前筛选列表中的全部对局"><svg><use href="#i-download"/></svg><span>导出下列对局</span><em id="export-count" class="export-count">0</em></button>
+        <button id="delete-filtered-games" class="button button-ghost button-small history-batch-delete" title="删除当前筛选列表中的全部对局"><svg><use href="#i-trash"/></svg><span>删除下列对局</span><em id="delete-count" class="export-count">0</em></button>
       </div>
       <div id="history-list" class="history-list"></div>
     </section>

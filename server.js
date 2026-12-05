@@ -15,6 +15,7 @@ const RUNTIME_DIR = path.join(ROOT, 'runtime');
 const ALGORITHM_DIR = path.join(RUNTIME_DIR, 'algorithms');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
 const ALGORITHMS_FILE = path.join(DATA_DIR, 'algorithms.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
 const BOARD_SIZE = 12;
@@ -121,7 +122,8 @@ function persistAlgorithms() {
 async function loadState() {
   await Promise.all([
     fsp.mkdir(DATA_DIR, { recursive: true }),
-    fsp.mkdir(ALGORITHM_DIR, { recursive: true })
+    fsp.mkdir(ALGORITHM_DIR, { recursive: true }),
+    fsp.mkdir(BACKUP_DIR, { recursive: true })
   ]);
 
   try {
@@ -1234,21 +1236,70 @@ function algorithmKey(player) {
   return player.algorithmId ? `id:${player.algorithmId}` : `name:${player.name}`;
 }
 
-function exportHistory({ algorithm = '', mode = '', result = '', query = '' } = {}) {
-  const all = Array.from(games.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const keyword = String(query || '').trim().toLowerCase();
-  const modeFilter = ['human', 'ai', 'local'].includes(mode) ? mode : '';
-  const resultFilter = ['0', '1', '2'].includes(String(result)) ? String(result) : '';
-  const selected = all.filter(game => {
-    if (modeFilter && game.mode !== modeFilter) return false;
-    if (resultFilter && String(game.winner) !== resultFilter) return false;
-    if (algorithm && algorithmKey(game.black) !== algorithm && algorithmKey(game.white) !== algorithm) return false;
-    if (keyword) {
-      const text = `${game.title} ${game.id} ${game.black?.name || ''} ${game.white?.name || ''}`.toLowerCase();
-      if (!text.includes(keyword)) return false;
-    }
-    return true;
+function normalizeHistoryFilters({ algorithm = '', mode = '', result = '', query = '' } = {}) {
+  const rawAlgorithm = String(algorithm || '').trim();
+  const rawMode = String(mode || '').trim();
+  const rawResult = String(result || '').trim();
+  return {
+    algorithm: rawAlgorithm === 'all' ? '' : rawAlgorithm,
+    mode: rawMode === 'all' || !['human', 'ai', 'local'].includes(rawMode) ? '' : rawMode,
+    result: rawResult === 'all' || !['0', '1', '2'].includes(rawResult) ? '' : rawResult,
+    query: String(query || '').trim().toLowerCase()
+  };
+}
+
+function hasHistoryFilters(filters) {
+  return Boolean(filters.algorithm || filters.mode || filters.result || filters.query);
+}
+
+function selectHistoryGames(rawFilters = {}) {
+  const filters = normalizeHistoryFilters(rawFilters);
+  const selected = Array.from(games.values())
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .filter(game => {
+      if (filters.mode && game.mode !== filters.mode) return false;
+      if (filters.result && String(game.winner) !== filters.result) return false;
+      if (filters.algorithm && algorithmKey(game.black) !== filters.algorithm && algorithmKey(game.white) !== filters.algorithm) return false;
+      if (filters.query) {
+        const text = `${game.title} ${game.id} ${game.black?.name || ''} ${game.white?.name || ''}`.toLowerCase();
+        if (!text.includes(filters.query)) return false;
+      }
+      return true;
+    });
+  return { filters, selected };
+}
+
+async function deleteHistoryGames(rawFilters = {}, { confirmAll = false } = {}) {
+  const { filters, selected } = selectHistoryGames(rawFilters);
+  if (!selected.length) return { filters, ids: [], deleted: 0, backup: null };
+  if (!hasHistoryFilters(filters) && !confirmAll) {
+    throw new HttpError(400, 'FILTER_REQUIRED', '未提供任何筛选条件。若要删除全部历史，请显式传入 confirmAll: true。');
+  }
+  const stamp = now().slice(0, 19).replace(/[-:T]/g, '');
+  const backupName = `history-deleted-${stamp}-${selected.length}games-${crypto.randomBytes(3).toString('hex')}.json`;
+  await atomicWrite(path.join(BACKUP_DIR, backupName), {
+    schema: 'gomoku-arena-history-backup-v1',
+    createdAt: now(),
+    reason: 'filtered-delete',
+    filter: {
+      algorithm: filters.algorithm || null,
+      mode: filters.mode || null,
+      result: filters.result || null,
+      query: filters.query || null
+    },
+    games: selected.map(exportGame)
   });
+  const ids = [];
+  for (const game of selected) {
+    await deleteGame(game);
+    ids.push(game.id);
+  }
+  return { filters, ids, deleted: ids.length, backup: backupName };
+}
+
+function exportHistory(rawFilters = {}) {
+  const { filters: normalized, selected } = selectHistoryGames(rawFilters);
+  const { algorithm, mode: modeFilter, result: resultFilter, query: keyword } = normalized;
   const summary = {
     games: selected.length,
     moves: selected.reduce((sum, game) => sum + game.moves.length, 0),
@@ -1469,6 +1520,30 @@ async function handleApi(req, res, url) {
       : `gomoku-${safe}-${stamp}.json`;
     sendJson(res, 200, bundle, {
       'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/history/delete') {
+    const body = await readJson(req);
+    if (!isObject(body)) throw new HttpError(400, 'INVALID_BODY', '请求体必须是 JSON 对象。');
+    const result = await deleteHistoryGames({
+      algorithm: body.algorithm || '',
+      mode: body.mode || '',
+      result: body.result || '',
+      query: body.q ?? body.query ?? ''
+    }, { confirmAll: body.confirmAll === true });
+    sendJson(res, 200, {
+      ok: true,
+      deleted: result.deleted,
+      ids: result.ids,
+      backup: result.backup,
+      filter: {
+        algorithm: result.filters.algorithm || null,
+        mode: result.filters.mode || null,
+        result: result.filters.result || null,
+        query: result.filters.query || null
+      },
+      remaining: games.size
     });
     return;
   }
