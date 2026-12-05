@@ -104,7 +104,9 @@ BASE='http://127.0.0.1:4173'
 | GET | `/api/health` | 200 | 服务、Node.js 与编译器状态 |
 | GET | `/api/algorithms` | 200 | 算法列表，并确保内置算法可用 |
 | POST | `/api/algorithms` | 201 | 上传并编译 C++ 源码 |
+| DELETE | `/api/algorithms/:id` | 200 | 删除本地导入的算法及其源码、编译产物 |
 | GET | `/api/history` | 200 | 全部历史对局，按更新时间倒序 |
+| GET | `/api/history/export` | 200 | 下载历史对局集合，可按算法过滤 |
 | POST | `/api/games` | 201 | 创建对局 |
 | POST | `/api/games/import` | 201 | 导入文本或 JSON 对局日志 |
 | GET | `/api/games/:id` | 200 | 获取单个对局完整内存记录 |
@@ -402,6 +404,25 @@ curl -X POST "$BASE/api/algorithms" \
 
 上面仅演示 JSON 字段结构，不是可完成对局的算法；实际算法必须实现 `START`/`PLACE`/`TURN`/`END` 协议。源码上传成功不代表算法合法，运行失败会在对局中体现。
 
+### 5.3 `DELETE /api/algorithms/:id`
+
+删除一个**本地导入**的算法：移除注册信息、源码副本与编译产物。成功返回：
+
+```json
+{ "ok": true, "id": "algo-UUID" }
+```
+
+```bash
+curl -X DELETE "$BASE/api/algorithms/$ALGORITHM_ID"
+```
+
+限制：
+
+- 内置 `builtin-dssbrain` 由 `examples/DSsBrain.cpp` 提供，删除返回 `403 BUILTIN_PROTECTED`。
+- 若有 `status = "playing"` 的对局正在使用该算法，返回 `409 ALGORITHM_IN_USE`；需先结束、认输或删除对应对局。
+- 已结束对局的历史记录不依赖算法文件，删除后仍可复盘、导出；继续分支时需重新选择有效算法。
+- 算法不存在返回 `404 ALGORITHM_NOT_FOUND`。
+
 ## 6. 创建与查询对局
 
 ### 6.1 `POST /api/games`
@@ -472,6 +493,35 @@ curl "$BASE/api/games/$GAME_ID"
 ```bash
 curl "$BASE/api/history"
 ```
+
+### 6.4 `GET /api/history/export`
+
+一次性下载历史对局集合，用于归档或离线分析。查询参数：
+
+| 参数 | 必填 | 含义 |
+|---|---|---|
+| `algorithm` | 否 | 算法参与者键：`id:<algorithmId>` 或 `name:<算法名>`；省略时导出全部 |
+
+```bash
+curl -OJ "$BASE/api/history/export?algorithm=id:builtin-dssbrain"
+```
+
+响应带 `Content-Disposition: attachment`，文件名为 `gomoku-<算法名>-<时间戳>.json`。结构：
+
+```json
+{
+  "schema": "gomoku-arena-history-v1",
+  "version": 1,
+  "exportedAt": "ISO 时间",
+  "algorithm": { "id": "builtin-dssbrain", "name": "DSsBrain" },
+  "filter": { "algorithm": "id:builtin-dssbrain" },
+  "summary": { "games": 12, "moves": 420, "finished": 8, "unfinished": 4, "blackWins": 5, "whiteWins": 3, "draws": 0 },
+  "participation": { "wins": 6, "losses": 2, "draws": 0, "unfinished": 4, "asBlack": 7, "asWhite": 5 },
+  "games": ["完整 Game / exportGame 对象"]
+}
+```
+
+`algorithm` 为空时 `algorithm` 与 `participation` 为 `null`，`games` 为全部历史对局。`participation.wins/losses/draws` 只统计已结束对局，`unfinished` 包含进行中与错误中断，`asBlack/asWhite` 为所选算法参与的全部对局数。
 
 ## 7. 落子、算法回合与认输
 

@@ -238,7 +238,10 @@ input[type="range"] { accent-color: var(--ink); cursor: pointer; }
 .algorithm-meta div { display: flex; flex-direction: column; gap: 4px; }
 .algorithm-meta small { color: var(--muted); font-size: 8px; }
 .algorithm-meta strong { font-size: 10px; font-weight: 500; font-family: Consolas, monospace; }
-.algorithm-card-actions { display: flex; gap: 8px; margin-top: 16px; }
+.algorithm-card-actions { display: flex; gap: 8px; margin-top: 16px; align-items: center; }
+.algorithm-delete { margin-left: auto; width: 31px; height: 31px; border-color: var(--line-soft); }
+.algorithm-delete:hover:not(:disabled) { color: #8c3b32; border-color: #c8a49f; background: #f8efec; }
+.algorithm-delete:disabled { opacity: .35; cursor: not-allowed; }
 .info-card { padding: 25px; }
 .info-card h3 { font-family: var(--serif); font-size: 20px; margin: 0 0 18px; }
 .check-list { list-style: none; padding: 0; margin: 0; }
@@ -257,6 +260,9 @@ input[type="range"] { accent-color: var(--ink); cursor: pointer; }
 .search-box svg { width: 15px; height: 15px; color: var(--muted); }
 .search-box input { width: 100%; border: 0; outline: 0; background: transparent; font-size: 11px; color: var(--text); }
 .history-tools select { width: 140px; font-size: 11px; }
+.history-tools #history-algorithm { width: 180px; }
+.history-export { flex: 0 0 auto; height: 38px; white-space: nowrap; gap: 6px; }
+.history-export svg { width: 14px; height: 14px; }
 .history-list { background: var(--card); border: 1px solid var(--line); }
 .history-header, .history-row { display: grid; grid-template-columns: minmax(250px, 2fr) minmax(170px, 1.25fr) 80px 90px 140px 185px; gap: 12px; align-items: center; padding: 0 20px; }
 .history-header { height: 40px; background: #eeeee5; color: var(--muted); font-size: 9px; letter-spacing: .4px; }
@@ -407,6 +413,7 @@ code { font-family: Consolas, "Courier New", monospace; color: var(--ink-soft); 
   .history-tools { flex-wrap: wrap; }
   .search-box { max-width: none; flex-basis: 100%; }
   .history-tools select { flex: 1; }
+  .history-export { flex: 1 1 100%; justify-content: center; }
   .history-row { grid-template-columns: 1fr auto; gap: 10px; }
   .history-players, .history-result { display: none; }
   .rules-grid { grid-template-columns: 1fr; }

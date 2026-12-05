@@ -389,6 +389,24 @@ async function uploadAlgorithm(body) {
   return { algorithm: publicAlgorithm(algorithm), compileLog };
 }
 
+async function deleteAlgorithm(id) {
+  const algorithm = algorithms.get(id);
+  if (!algorithm) throw new HttpError(404, 'ALGORITHM_NOT_FOUND', `未找到算法 ${id}。`);
+  if (algorithm.builtIn) {
+    throw new HttpError(403, 'BUILTIN_PROTECTED', '内置算法由 examples 目录提供，不能删除。');
+  }
+  const active = Array.from(games.values()).find(game =>
+    game.status === 'playing' && [game.black, game.white].some(player => player.algorithmId === id)
+  );
+  if (active) {
+    throw new HttpError(409, 'ALGORITHM_IN_USE', `算法正在对局“${active.title}”中使用，请先结束、认输或删除该对局。`);
+  }
+  algorithms.delete(id);
+  await persistAlgorithms();
+  await fsp.rm(path.join(ALGORITHM_DIR, id), { recursive: true, force: true }).catch(() => {});
+  return id;
+}
+
 async function resolveAlgorithm(id) {
   if (typeof id !== 'string' || !id) {
     throw new HttpError(400, 'ALGORITHM_REQUIRED', '算法玩家必须提供 algorithmId。');
@@ -1211,6 +1229,54 @@ function exportGame(game) {
   };
 }
 
+function algorithmKey(player) {
+  if (!player || player.type !== 'algorithm') return null;
+  return player.algorithmId ? `id:${player.algorithmId}` : `name:${player.name}`;
+}
+
+function exportHistory(algorithm = '') {
+  const all = Array.from(games.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const selected = algorithm
+    ? all.filter(game => algorithmKey(game.black) === algorithm || algorithmKey(game.white) === algorithm)
+    : all;
+  const summary = {
+    games: selected.length,
+    moves: selected.reduce((sum, game) => sum + game.moves.length, 0),
+    finished: selected.filter(game => game.status === 'finished').length,
+    unfinished: selected.filter(game => game.status !== 'finished').length,
+    blackWins: selected.filter(game => game.winner === 1).length,
+    whiteWins: selected.filter(game => game.winner === 2).length,
+    draws: selected.filter(game => game.status === 'finished' && game.winner === 0).length
+  };
+  const player = algorithm
+    ? selected.flatMap(game => [game.black, game.white]).find(item => algorithmKey(item) === algorithm)
+    : null;
+  const participation = algorithm ? selected.reduce((result, game) => {
+    const color = algorithmKey(game.black) === algorithm ? 1 : algorithmKey(game.white) === algorithm ? 2 : 0;
+    if (!color) return result;
+    if (color === 1) result.asBlack += 1; else result.asWhite += 1;
+    if (game.status !== 'finished') { result.unfinished += 1; return result; }
+    if (game.winner === 0) result.draws += 1;
+    else if (game.winner === color) result.wins += 1;
+    else result.losses += 1;
+    return result;
+  }, { wins: 0, losses: 0, draws: 0, unfinished: 0, asBlack: 0, asWhite: 0 }) : null;
+
+  return {
+    schema: 'gomoku-arena-history-v1',
+    version: 1,
+    exportedAt: now(),
+    algorithm: algorithm ? {
+      id: player?.algorithmId || null,
+      name: player?.name || algorithm.replace(/^(id|name):/, '')
+    } : null,
+    filter: { algorithm: algorithm || null },
+    summary,
+    participation,
+    games: selected.map(exportGame)
+  };
+}
+
 function getGame(id) {
   const game = games.get(id);
   if (!game) throw new HttpError(404, 'GAME_NOT_FOUND', `未找到对局 ${id}。`);
@@ -1363,8 +1429,26 @@ async function handleApi(req, res, url) {
     sendJson(res, 201, result);
     return;
   }
+  const algorithmMatch = /^\/api\/algorithms\/([^/]+)$/.exec(pathname);
+  if (algorithmMatch && req.method === 'DELETE') {
+    const id = decodeURIComponent(algorithmMatch[1]);
+    sendJson(res, 200, { ok: true, id: await deleteAlgorithm(id) });
+    return;
+  }
   if (req.method === 'GET' && pathname === '/api/history') {
     sendJson(res, 200, { games: Array.from(games.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) });
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/api/history/export') {
+    const algorithm = (url.searchParams.get('algorithm') || '').trim();
+    const bundle = exportHistory(algorithm);
+    const name = bundle.algorithm ? bundle.algorithm.name : '全部对局';
+    const stamp = now().slice(0, 19).replace(/[-:T]/g, '');
+    const safe = String(name).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || 'history';
+    const filename = `gomoku-${safe}-${stamp}.json`;
+    sendJson(res, 200, bundle, {
+      'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    });
     return;
   }
   if (req.method === 'POST' && pathname === '/api/games/import') {
