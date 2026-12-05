@@ -1234,11 +1234,21 @@ function algorithmKey(player) {
   return player.algorithmId ? `id:${player.algorithmId}` : `name:${player.name}`;
 }
 
-function exportHistory(algorithm = '') {
+function exportHistory({ algorithm = '', mode = '', result = '', query = '' } = {}) {
   const all = Array.from(games.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const selected = algorithm
-    ? all.filter(game => algorithmKey(game.black) === algorithm || algorithmKey(game.white) === algorithm)
-    : all;
+  const keyword = String(query || '').trim().toLowerCase();
+  const modeFilter = ['human', 'ai', 'local'].includes(mode) ? mode : '';
+  const resultFilter = ['0', '1', '2'].includes(String(result)) ? String(result) : '';
+  const selected = all.filter(game => {
+    if (modeFilter && game.mode !== modeFilter) return false;
+    if (resultFilter && String(game.winner) !== resultFilter) return false;
+    if (algorithm && algorithmKey(game.black) !== algorithm && algorithmKey(game.white) !== algorithm) return false;
+    if (keyword) {
+      const text = `${game.title} ${game.id} ${game.black?.name || ''} ${game.white?.name || ''}`.toLowerCase();
+      if (!text.includes(keyword)) return false;
+    }
+    return true;
+  });
   const summary = {
     games: selected.length,
     moves: selected.reduce((sum, game) => sum + game.moves.length, 0),
@@ -1270,7 +1280,12 @@ function exportHistory(algorithm = '') {
       id: player?.algorithmId || null,
       name: player?.name || algorithm.replace(/^(id|name):/, '')
     } : null,
-    filter: { algorithm: algorithm || null },
+    filter: {
+      algorithm: algorithm || null,
+      mode: modeFilter || null,
+      result: resultFilter || null,
+      query: keyword || null
+    },
     summary,
     participation,
     games: selected.map(exportGame)
@@ -1441,11 +1456,17 @@ async function handleApi(req, res, url) {
   }
   if (req.method === 'GET' && pathname === '/api/history/export') {
     const algorithm = (url.searchParams.get('algorithm') || '').trim();
-    const bundle = exportHistory(algorithm);
-    const name = bundle.algorithm ? bundle.algorithm.name : '全部对局';
+    const mode = (url.searchParams.get('mode') || '').trim();
+    const result = (url.searchParams.get('result') || '').trim();
+    const query = (url.searchParams.get('q') || '').trim();
+    const bundle = exportHistory({ algorithm, mode, result, query });
+    const hasFilter = Boolean(bundle.filter.mode || bundle.filter.result || bundle.filter.query);
+    const name = bundle.algorithm ? bundle.algorithm.name : hasFilter ? 'filtered' : 'all';
     const stamp = now().slice(0, 19).replace(/[-:T]/g, '');
     const safe = String(name).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || 'history';
-    const filename = `gomoku-${safe}-${stamp}.json`;
+    const filename = hasFilter && !bundle.algorithm
+      ? `gomoku-filtered-${bundle.summary.games}-games-${stamp}.json`
+      : `gomoku-${safe}-${stamp}.json`;
     sendJson(res, 200, bundle, {
       'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
     });

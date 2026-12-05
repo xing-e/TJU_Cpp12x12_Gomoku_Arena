@@ -263,6 +263,8 @@ input[type="range"] { accent-color: var(--ink); cursor: pointer; }
 .history-tools #history-algorithm { width: 180px; }
 .history-export { flex: 0 0 auto; height: 38px; white-space: nowrap; gap: 6px; }
 .history-export svg { width: 14px; height: 14px; }
+.export-count { font-style: normal; display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--ink-deep); color: #f7f5ec; font-size: 9px; line-height: 1; letter-spacing: 0; }
+.history-export:disabled .export-count { background: #b9bdb2; color: #f4f4ee; }
 .history-list { background: var(--card); border: 1px solid var(--line); }
 .history-header, .history-row { display: grid; grid-template-columns: minmax(250px, 2fr) minmax(170px, 1.25fr) 80px 90px 140px 185px; gap: 12px; align-items: center; padding: 0 20px; }
 .history-header { height: 40px; background: #eeeee5; color: var(--muted); font-size: 9px; letter-spacing: .4px; }

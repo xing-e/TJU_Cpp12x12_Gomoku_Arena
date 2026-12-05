@@ -191,7 +191,7 @@
         <select id="history-mode" aria-label="筛选模式"><option value="all">全部模式</option><option value="human">人机对局</option><option value="ai">算法对局</option><option value="local">双人对局</option></select>
         <select id="history-result" aria-label="筛选结果"><option value="all">全部结果</option><option value="1">黑方胜</option><option value="2">白方胜</option><option value="0">和棋 / 未完</option></select>
         <select id="history-algorithm" aria-label="按算法筛选" title="只看某一算法参与的对局"><option value="all">全部算法</option></select>
-        <button id="export-algorithm-games" class="button button-outline button-small history-export" title="导出所选算法参与的全部对局"><svg><use href="#i-download"/></svg><span>导出全部对局</span></button>
+        <button id="export-algorithm-games" class="button button-outline button-small history-export" title="导出当前筛选列表中的全部对局"><svg><use href="#i-download"/></svg><span>导出下列对局</span><em id="export-count" class="export-count">0</em></button>
       </div>
       <div id="history-list" class="history-list"></div>
     </section>

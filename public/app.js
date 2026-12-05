@@ -689,16 +689,20 @@ async function loadHistory(render = true) {
   } catch (error) { if (render) toast(error.message, 'error'); }
 }
 
-async function exportAlgorithmHistory() {
-  const key = $('#history-algorithm').value;
-  const games = historyAlgorithmGames(key);
+async function exportFilteredHistory() {
+  const filters = currentHistoryFilters();
+  const games = filteredHistory(filters);
   if (!games.length) { toast('当前筛选没有可导出的对局。', 'error'); return; }
-  const label = key === 'all' ? '全部对局' : $('#history-algorithm').selectedOptions[0]?.textContent || '该算法';
   const button = $('#export-algorithm-games');
   button.disabled = true;
   try {
-    const query = key === 'all' ? '' : `?algorithm=${encodeURIComponent(key)}`;
-    const response = await fetch(`/api/history/export${query}`);
+    const params = new URLSearchParams();
+    if (filters.query) params.set('q', filters.query);
+    if (filters.mode !== 'all') params.set('mode', filters.mode);
+    if (filters.result !== 'all') params.set('result', filters.result);
+    if (filters.algorithm !== 'all') params.set('algorithm', filters.algorithm);
+    const search = params.toString();
+    const response = await fetch(`/api/history/export${search ? `?${search}` : ''}`);
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.error?.message || `导出失败 (${response.status})`);
@@ -716,7 +720,7 @@ async function exportAlgorithmHistory() {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    toast(`已导出${label}，共 ${games.length} 局。`);
+    toast(`已导出当前所列对局，共 ${games.length} 局。`);
   } catch (error) {
     toast(error.message, 'error', 6000);
   } finally {
@@ -777,18 +781,41 @@ function updateAlgorithmFilter() {
     : name;
   select.innerHTML = `<option value="all">全部算法</option>${sorted.map(([key, name]) => `<option value="${escapeHtml(key)}">${escapeHtml(labelFor(key, name))}</option>`).join('')}`;
   select.value = sorted.some(([key]) => key === current) ? current : 'all';
-  const all = select.value === 'all';
-  const label = all ? '导出全部对局' : '导出该算法对局';
-  $('#export-algorithm-games span').textContent = label;
-  const selected = sorted.find(([key]) => key === select.value);
-  $('#export-algorithm-games').title = all
-    ? '导出历史中全部对局的完整数据'
-    : `导出“${selected ? labelFor(selected[0], selected[1]) : ''}”参与的全部对局`;
 }
 
-function historyAlgorithmGames(key) {
-  if (key === 'all') return state.history;
-  return state.history.filter(game => algorithmKey(game.black) === key || algorithmKey(game.white) === key);
+function currentHistoryFilters() {
+  return {
+    query: $('#history-search').value.trim(),
+    mode: $('#history-mode').value,
+    result: $('#history-result').value,
+    algorithm: $('#history-algorithm').value
+  };
+}
+
+function filteredHistory(filters = currentHistoryFilters()) {
+  const keyword = filters.query.toLowerCase();
+  return state.history.filter(game => {
+    const text = `${game.title} ${game.id} ${game.black.name} ${game.white.name}`.toLowerCase();
+    const matchesAlgorithm = filters.algorithm === 'all'
+      || algorithmKey(game.black) === filters.algorithm
+      || algorithmKey(game.white) === filters.algorithm;
+    return (!keyword || text.includes(keyword))
+      && (filters.mode === 'all' || game.mode === filters.mode)
+      && (filters.result === 'all' || String(game.winner) === filters.result)
+      && matchesAlgorithm;
+  });
+}
+
+function describeHistoryFilters(filters, count) {
+  const parts = [];
+  if (filters.query) parts.push(`关键词“${filters.query}”`);
+  if (filters.mode !== 'all') parts.push(MODE_LABEL[filters.mode] || filters.mode);
+  if (filters.result !== 'all') parts.push({ '1': '黑方胜', '2': '白方胜', '0': '和棋 / 未完' }[filters.result] || filters.result);
+  if (filters.algorithm !== 'all') {
+    const option = $('#history-algorithm').selectedOptions[0];
+    parts.push(option ? `算法“${option.textContent}”` : '指定算法');
+  }
+  return `按当前筛选（${parts.length ? parts.join(' · ') : '无附加条件'}）导出所列 ${count} 局对局的完整数据`;
 }
 
 function renderHistory() {
@@ -801,18 +828,13 @@ function renderHistory() {
     ['已完成', completed.length], ['累计记录着法', totalMoves]
   ].map(([label, value]) => `<div class="summary-card"><small>${label}</small><strong>${value}</strong></div>`).join('');
   updateAlgorithmFilter();
-  const query = $('#history-search').value.trim().toLowerCase();
-  const mode = $('#history-mode').value, result = $('#history-result').value;
-  const algorithm = $('#history-algorithm').value;
-  $('#export-algorithm-games').disabled = !historyAlgorithmGames(algorithm).length;
-  const filtered = games.filter(game => {
-    const text = `${game.title} ${game.id} ${game.black.name} ${game.white.name}`.toLowerCase();
-    const matchesAlgorithm = algorithm === 'all'
-      || algorithmKey(game.black) === algorithm
-      || algorithmKey(game.white) === algorithm;
-    return (!query || text.includes(query)) && (mode === 'all' || game.mode === mode)
-      && (result === 'all' || String(game.winner) === result) && matchesAlgorithm;
-  });
+  const filters = currentHistoryFilters();
+  const filtered = filteredHistory(filters);
+  const exportButton = $('#export-algorithm-games');
+  exportButton.disabled = !filtered.length;
+  exportButton.title = filtered.length ? describeHistoryFilters(filters, filtered.length) : '当前筛选没有可导出的对局';
+  $('#export-count').textContent = filtered.length;
+  $('#export-count').hidden = !filtered.length;
   $('#history-list').innerHTML = filtered.length ? `<div class="history-header"><span>对局</span><span>双方</span><span>结果</span><span>手数</span><span>更新时间</span><span></span></div>${filtered.map(game => `<div class="history-row">
     <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${MODE_LABEL[game.mode] || '对局'} · ${escapeHtml(game.id.slice(0, 13))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
     <div class="history-players"><span>黑 · ${escapeHtml(game.black.name)}</span><span>白 · ${escapeHtml(game.white.name)}</span></div>
@@ -865,7 +887,7 @@ function bindEvents() {
     if (deleteButton) { deleteHistoryGame(deleteButton.dataset.deleteId); return; }
     const deleteAlgorithmButton = event.target.closest('[data-delete-algo]');
     if (deleteAlgorithmButton && !deleteAlgorithmButton.disabled) { deleteAlgorithm(deleteAlgorithmButton.dataset.deleteAlgo); return; }
-    if (event.target.closest('#export-algorithm-games')) { exportAlgorithmHistory(); return; }
+    if (event.target.closest('#export-algorithm-games')) { exportFilteredHistory(); return; }
     const replay = event.target.closest('[data-replay-id]');
     if (replay) { loadGame(replay.dataset.replayId, false); return; }
     const endgame = event.target.closest('[data-endgame-id]');
