@@ -356,7 +356,7 @@ curl "$BASE/api/algorithms"
 g++ -O2 -std=c++17 <source> -o <algorithm-executable>
 ```
 
-编译超时为 30 秒。上传成功返回 201：
+编译超时为 **180 秒（3 分钟）**，适合模板较重或优化等级较高的单文件算法；超时返回 `400 COMPILE_TIMEOUT` 并终止编译进程树。如需调整，可在启动前设置环境变量 `COMPILE_TIMEOUT_MS`（毫秒，最小 `1000`），默认 `180000`。上传成功返回 201：
 
 ```json
 {

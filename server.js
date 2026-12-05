@@ -23,7 +23,11 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const START_TIMEOUT_MS = 1000;
 const TURN_TIMEOUT_MS = 2000;
 const TOTAL_TIMEOUT_MS = 90000;
-const COMPILE_TIMEOUT_MS = 30000;
+const DEFAULT_COMPILE_TIMEOUT_MS = 180000;
+const COMPILE_TIMEOUT_MS = (() => {
+  const configured = Number(process.env.COMPILE_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured >= 1000 ? configured : DEFAULT_COMPILE_TIMEOUT_MS;
+})();
 const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
 const INITIAL = Object.freeze([
   Object.freeze({ row: 5, col: 6, color: 1 }),
@@ -227,8 +231,8 @@ async function runCompiler(sourcePath, exePath) {
       if (settled) return;
       settled = true;
       killProcessTree(child);
-      reject(new HttpError(400, 'COMPILE_TIMEOUT', '源码编译超过 30 秒。', {
-        compileLog: `${output}\nCompilation timed out after 30000 ms.`.trim()
+      reject(new HttpError(400, 'COMPILE_TIMEOUT', `源码编译超过 ${Math.round(COMPILE_TIMEOUT_MS / 1000)} 秒${COMPILE_TIMEOUT_MS === DEFAULT_COMPILE_TIMEOUT_MS ? '（3 分钟）' : ''}。`, {
+        compileLog: `${output}\nCompilation timed out after ${COMPILE_TIMEOUT_MS} ms.`.trim()
       }));
     }, COMPILE_TIMEOUT_MS);
     child.on('error', error => {
@@ -368,6 +372,7 @@ async function uploadAlgorithm(body) {
   try {
     compileLog = await runCompiler(sourcePath, exePath);
   } catch (error) {
+    await fsp.rm(directory, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
   const algorithm = {
