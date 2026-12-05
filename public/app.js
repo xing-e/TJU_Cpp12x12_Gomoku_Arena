@@ -614,10 +614,13 @@ async function importLog() {
   const button = $('#confirm-import');
   button.disabled = true; button.innerHTML = '<span class="loading-spinner"></span>正在解析';
   try {
-    const { game } = await api('/api/games/import', { method: 'POST', body: JSON.stringify({ log, filename: state.logFilename }) });
-    closeModal(); setGame(game, 0); switchView('arena');
+    const result = await api('/api/games/import', { method: 'POST', body: JSON.stringify({ log, filename: state.logFilename }) });
+    const games = Array.isArray(result.games) && result.games.length ? result.games : [result.game];
+    closeModal(); setGame(games[0], 0); switchView('arena');
     $('#log-text').value = '';
-    toast(`已导入 ${game.moves.length} 手，可逐步复盘或创建残局分支。`);
+    toast(games.length > 1
+      ? `已导入 ${games.length} 局对局，当前打开 ${games[0].gameNo || ''}，其余可在历史与复盘中查看。`
+      : `已导入 ${games[0].moves.length} 手，可逐步复盘或创建残局分支。`);
     loadHistory(false);
   } catch (error) { toast(error.message, 'error', 6000); }
   finally { button.disabled = false; button.textContent = '导入并复盘'; }
@@ -892,7 +895,7 @@ function renderHistory() {
   $('#delete-count').textContent = filtered.length;
   $('#delete-count').hidden = !filtered.length;
   $('#history-list').innerHTML = filtered.length ? `<div class="history-header"><span>对局</span><span>双方</span><span>结果</span><span>手数</span><span>更新时间</span><span></span></div>${filtered.map(game => `<div class="history-row">
-    <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${MODE_LABEL[game.mode] || '对局'} · ${escapeHtml(game.id.slice(0, 13))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
+    <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${escapeHtml(game.gameNo || `#${game.id.slice(0, 6)}`)} · ${MODE_LABEL[game.mode] || '对局'} · ${escapeHtml(game.id.slice(0, 8))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
     <div class="history-players"><span>黑 · ${escapeHtml(game.black.name)}</span><span>白 · ${escapeHtml(game.white.name)}</span></div>
     ${resultLabel(game)}<span>${game.moves.length} 手</span><span class="history-date">${formatDate(game.updatedAt)}</span>
     <div class="history-actions"><button class="button button-outline button-small" data-replay-id="${game.id}">${icon('history')}复盘</button><button class="button button-ghost button-small" data-endgame-id="${game.id}">${icon('branch')}残局</button><button class="icon-button history-delete" data-delete-id="${game.id}" title="删除此历史对局" aria-label="删除对局 ${escapeHtml(game.title)}">${icon('trash')}</button></div>

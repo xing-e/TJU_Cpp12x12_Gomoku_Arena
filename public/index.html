@@ -244,9 +244,9 @@
     <section id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="import-title">
       <button class="modal-close icon-button" data-close-modal><svg><use href="#i-close"/></svg></button>
       <p class="section-kicker">POSITION & REPLAY</p><h2 id="import-title">导入残局 / 对局日志</h2>
-      <p class="modal-description">导入后立即进入逐步复盘；在任意一手点击“残局续弈”，即可重新配置算法。</p>
+      <p class="modal-description">支持本工具导出的可读 JSON（单局或“对局”列表）、旧版导出 JSON 与坐标文本；导入后立即进入逐步复盘。</p>
       <button id="log-dropzone" class="dropzone" data-log-upload>
-        <svg><use href="#i-file"/></svg><strong>选择日志文件</strong><span>.json / .log / .txt，支持本工具导出格式与常见坐标日志</span>
+        <svg><use href="#i-file"/></svg><strong>选择日志文件</strong><span>.json / .log / .txt，可含对局编号、黑白方算法与逐手记录</span>
       </button>
       <div class="text-divider"><span>或粘贴日志内容</span></div>
       <textarea id="log-text" rows="8" placeholder="例如：&#10;BLACK 4 4&#10;WHITE 4 5&#10;PLACE 3 4&#10;5 5"></textarea>

@@ -43,6 +43,7 @@ const BUILT_INS = [
 const games = new Map();
 const algorithms = new Map();
 const runtimes = new Map();
+let nextGameNo = 1;
 let historyWriteQueue = Promise.resolve();
 let algorithmWriteQueue = Promise.resolve();
 let builtInPromise = null;
@@ -100,6 +101,7 @@ async function atomicWrite(file, value) {
 function historySnapshot() {
   return {
     schema: 'gomoku-arena-history-v1',
+    nextGameNo,
     games: Array.from(games.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   };
 }
@@ -151,6 +153,9 @@ async function loadState() {
   try {
     const saved = JSON.parse(await fsp.readFile(HISTORY_FILE, 'utf8'));
     const list = Array.isArray(saved) ? saved : saved.games;
+    if (isObject(saved) && saved.nextGameNo) {
+      nextGameNo = Math.max(nextGameNo, parseGameNo(saved.nextGameNo) || 0);
+    }
     if (Array.isArray(list)) {
       for (const game of list) {
         if (!isObject(game) || typeof game.id !== 'string' || games.has(game.id)) continue;
@@ -167,6 +172,15 @@ async function loadState() {
         }
         games.set(game.id, game);
       }
+      const unnumbered = Array.from(games.values())
+        .filter(game => !parseGameNo(game.gameNo))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      for (const game of unnumbered) {
+        game.gameNo = allocateGameNo();
+        changed = true;
+      }
+      const highest = Math.max(0, ...Array.from(games.values()).map(game => parseGameNo(game.gameNo)));
+      nextGameNo = Math.max(nextGameNo, highest + 1);
     }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
@@ -576,13 +590,33 @@ function initializeMoves(game, rawMoves) {
   return outcome;
 }
 
-function baseGame({ title, mode, black, white, moves, parentId = null, branchFrom = null }) {
+function parseGameNo(value) {
+  const match = /^(?:G|#)?0*(\d+)$/i.exec(String(value ?? '').trim());
+  return match ? Number(match[1]) : 0;
+}
+
+function formatGameNo(value) {
+  return `G${String(value).padStart(4, '0')}`;
+}
+
+function allocateGameNo(preferred = null) {
+  const wanted = parseGameNo(preferred);
+  const used = new Set(Array.from(games.values()).map(game => parseGameNo(game.gameNo)).filter(Boolean));
+  if (wanted && !used.has(wanted)) return formatGameNo(wanted);
+  while (used.has(nextGameNo)) nextGameNo += 1;
+  const assigned = nextGameNo;
+  nextGameNo += 1;
+  return formatGameNo(assigned);
+}
+
+function baseGame({ title, mode, black, white, moves, parentId = null, branchFrom = null, gameNo = null }) {
   if (!['human', 'ai', 'local'].includes(mode)) {
     throw new HttpError(400, 'INVALID_MODE', "mode 必须是 'human'、'ai' 或 'local'。");
   }
   const timestamp = now();
   const game = {
     id: crypto.randomUUID(),
+    gameNo: allocateGameNo(gameNo),
     title: String(title || `五子棋对局 ${timestamp.slice(0, 10)}`).slice(0, 160),
     mode,
     status: 'playing',
@@ -1128,6 +1162,7 @@ function parseTextLog(text) {
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
     let line = lines[lineNumber].replace(/\/\/.*$/, '').replace(/#.*$/, '').replace(/;.*$/, '').trim();
     if (!line || /^DEBUG(?:\s|$)/i.test(line) || /^(?:START|END|OK)(?:\s|$)/i.test(line)) continue;
+    line = line.replace(/^\d+\s*[.、)]\s*/, '');
     line = line.replace(/[,，:：]/g, ' ').trim();
     let match = /^(BLACK|WHITE|黑|白)\s+(-?\d+)\s+(-?\d+)\s*$/i.exec(line);
     if (match) {
@@ -1165,45 +1200,140 @@ function parseImport(log) {
   return parseTextLog(text);
 }
 
+function parseReadablePlayer(value, color) {
+  const fallback = { type: 'human', name: color === 1 ? '导入黑方' : '导入白方' };
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) return fallback;
+    const algorithm = /算法|AI|C\+\+/i.test(text) && !/人类|真人|本地玩家/.test(text);
+    const name = text.replace(/[（(][^）)]*[）)]/g, '').replace(/\s*(算法|人类|真人|本地玩家)\s*$/i, '').trim();
+    return { type: algorithm ? 'algorithm' : 'human', name: name || fallback.name, ...(algorithm ? { algorithmId: '' } : {}) };
+  }
+  if (!isObject(value)) return fallback;
+  const rawType = String(value.类型 ?? value.type ?? '').trim();
+  const algorithm = /^(算法|algorithm|ai|c\+\+)$/i.test(rawType);
+  const name = String(value.名称 ?? value.name ?? fallback.name).trim() || fallback.name;
+  const algorithmId = String(value.算法ID ?? value.algorithmId ?? '').trim();
+  return algorithm
+    ? { type: 'algorithm', name, ...(algorithmId ? { algorithmId } : { algorithmId: '' }) }
+    : { type: 'human', name };
+}
+
+function readableMode(value) {
+  const text = String(value ?? '').trim();
+  if (['human', 'ai', 'local'].includes(text)) return text;
+  if (/双人|本地双人/.test(text)) return 'local';
+  if (/人机/.test(text)) return 'human';
+  if (/算法|机机/.test(text)) return 'ai';
+  return 'human';
+}
+
+function normalizeReadableGame(doc) {
+  if (!isObject(doc)) return null;
+  const hasRecord = Array.isArray(doc.记录) || Array.isArray(doc.着法);
+  const hasMoves = Array.isArray(doc.moves);
+  if (!hasRecord && !hasMoves) return null;
+  let moves;
+  if (hasRecord) {
+    const lines = (doc.记录 || doc.着法).filter(line => typeof line === 'string');
+    const parsed = parseTextLog(lines.join('\n'));
+    moves = parsed.moves;
+  } else {
+    moves = doc.moves;
+  }
+  const elapsed = Array.isArray(doc.每手耗时毫秒) ? doc.每手耗时毫秒 : null;
+  if (elapsed) {
+    moves = moves.map((move, index) => {
+      const index2 = index;
+      const value = Number(elapsed[index2]);
+      return Number.isFinite(value) && value >= 0 ? { ...move, elapsedMs: value } : move;
+    });
+  }
+  const resultText = String(doc.结果 ?? '').trim();
+  const explicitStatus = ['playing', 'finished', 'error'].includes(doc.status) ? doc.status : null;
+  const status = explicitStatus
+    || (/进行中/.test(resultText) ? 'playing' : /中断/.test(resultText) ? 'error' : 'finished');
+  let winner = 0;
+  if ([0, 1, 2].includes(doc.winner)) winner = doc.winner;
+  else if (/黑方胜|黑胜/.test(resultText)) winner = 1;
+  else if (/白方胜|白胜/.test(resultText)) winner = 2;
+  return {
+    gameNo: doc.对局编号 ?? doc.编号 ?? null,
+    title: String(doc.标题 ?? doc.title ?? '').trim(),
+    mode: readableMode(doc.模式 ?? doc.mode),
+    black: parseReadablePlayer(doc.黑方 ?? doc.black, 1),
+    white: parseReadablePlayer(doc.白方 ?? doc.white, 2),
+    moves,
+    parentId: typeof (doc.父对局ID ?? doc.parentId) === 'string' ? (doc.父对局ID ?? doc.parentId) : null,
+    branchFrom: Number.isInteger(doc.分支手数 ?? doc.branchFrom) ? (doc.分支手数 ?? doc.branchFrom) : null,
+    status,
+    winner,
+    resultReason: typeof (doc.结束原因 ?? doc.resultReason) === 'string' ? (doc.结束原因 ?? doc.resultReason) : null,
+    error: isObject(doc.error) ? doc.error : null
+  };
+}
+
+async function insertImportedGames(docs, body) {
+  const filenameTitle = typeof body.filename === 'string' ? path.basename(body.filename).replace(/\.[^.]+$/, '') : '';
+  const created = [];
+  for (let index = 0; index < docs.length; index++) {
+    const parsed = docs[index];
+    const players = isObject(parsed.players) ? parsed.players : {};
+    const black = importedPlayer(parsed.black || players.black, 1);
+    const white = importedPlayer(parsed.white || players.white, 2);
+    const fallbackTitle = docs.length > 1 && filenameTitle ? `${filenameTitle} #${index + 1}` : filenameTitle;
+    const game = baseGame({
+      title: parsed.title || fallbackTitle || `导入对局 ${now().slice(0, 10)}`,
+      mode: ['human', 'ai', 'local'].includes(parsed.mode) ? parsed.mode : 'human',
+      black,
+      white,
+      moves: parsed.moves,
+      parentId: typeof parsed.parentId === 'string' ? parsed.parentId : null,
+      branchFrom: Number.isInteger(parsed.branchFrom) ? parsed.branchFrom : null,
+      gameNo: parsed.gameNo || null
+    });
+    const derivedWinner = game.winner;
+    const derivedReason = game.resultReason;
+    const explicitStatus = ['playing', 'finished', 'error'].includes(parsed.status) ? parsed.status : null;
+    game.status = explicitStatus || 'finished';
+    game.winner = [0, 1, 2].includes(parsed.winner) ? parsed.winner : derivedWinner;
+    game.resultReason = typeof parsed.resultReason === 'string'
+      ? parsed.resultReason
+      : derivedReason || (game.status === 'finished' ? 'imported' : null);
+    game.error = isObject(parsed.error) ? parsed.error : null;
+    if (Array.isArray(parsed.events)) {
+      game.events = parsed.events.filter(isObject).map(event => clone(event));
+    }
+    game.events.push({ type: 'imported', filename: body.filename || null, at: now() });
+    game.updatedAt = now();
+    games.set(game.id, game);
+    runtimeFor(game.id);
+    created.push(game);
+  }
+  await persistHistory();
+  return created;
+}
+
 async function importGame(body) {
   if (!isObject(body) || !('log' in body)) throw new HttpError(400, 'LOG_REQUIRED', '请求体必须包含 log。');
-  let parsed = parseImport(body.log);
-  if (isObject(parsed.game)) parsed = parsed.game;
-  if (!isObject(parsed) || !Array.isArray(parsed.moves)) {
-    throw new HttpError(400, 'MOVES_REQUIRED', '导入内容必须包含 moves 数组或可识别的坐标日志。');
+  const parsed = parseImport(body.log);
+  const docs = [];
+  if (Array.isArray(parsed.对局)) {
+    for (const item of parsed.对局) docs.push(normalizeReadableGame(item));
+  } else if (Array.isArray(parsed.games)) {
+    docs.push(...parsed.games);
+  } else {
+    const single = isObject(parsed.game) ? parsed.game : parsed;
+    docs.push(normalizeReadableGame(single) || single);
   }
-  const players = isObject(parsed.players) ? parsed.players : {};
-  const black = importedPlayer(parsed.black || players.black, 1);
-  const white = importedPlayer(parsed.white || players.white, 2);
-  const mode = ['human', 'ai', 'local'].includes(parsed.mode) ? parsed.mode : 'human';
-  const filenameTitle = typeof body.filename === 'string' ? path.basename(body.filename).replace(/\.[^.]+$/, '') : '';
-  const game = baseGame({
-    title: parsed.title || filenameTitle || `导入对局 ${now().slice(0, 10)}`,
-    mode,
-    black,
-    white,
-    moves: parsed.moves,
-    parentId: typeof parsed.parentId === 'string' ? parsed.parentId : null,
-    branchFrom: Number.isInteger(parsed.branchFrom) ? parsed.branchFrom : null
-  });
-  const derivedWinner = game.winner;
-  const derivedReason = game.resultReason;
-  const explicitStatus = ['playing', 'finished', 'error'].includes(parsed.status) ? parsed.status : null;
-  game.status = explicitStatus || 'finished';
-  game.winner = [0, 1, 2].includes(parsed.winner) ? parsed.winner : derivedWinner;
-  game.resultReason = typeof parsed.resultReason === 'string'
-    ? parsed.resultReason
-    : derivedReason || (game.status === 'finished' ? 'imported' : null);
-  game.error = isObject(parsed.error) ? parsed.error : null;
-  if (Array.isArray(parsed.events)) {
-    game.events = parsed.events.filter(isObject).map(event => clone(event));
+  const valid = docs.filter(doc => isObject(doc) && Array.isArray(doc.moves));
+  if (!valid.length) {
+    throw new HttpError(400, 'MOVES_REQUIRED', '导入内容必须包含“对局/记录”、moves 数组或可识别的坐标日志。');
   }
-  game.events.push({ type: 'imported', filename: body.filename || null, at: now() });
-  game.updatedAt = now();
-  games.set(game.id, game);
-  runtimeFor(game.id);
-  await persistHistory();
-  return game;
+  if (valid.length !== docs.length) {
+    throw new HttpError(400, 'INVALID_IMPORT_ITEM', '部分对局缺少记录或 moves，已取消本次导入。');
+  }
+  return insertImportedGames(valid, body);
 }
 
 function exportGame(game) {
@@ -1229,6 +1359,81 @@ function exportGame(game) {
     events: game.events,
     error: game.error
   };
+}
+
+function readablePlayer(player) {
+  const value = isObject(player) ? player : {};
+  const type = value.type === 'algorithm' ? '算法' : '人类';
+  const result = { 类型: type, 名称: String(value.name || (type === '算法' ? '未命名算法' : '本地玩家')) };
+  if (type === '算法' && value.algorithmId) result.算法ID = value.algorithmId;
+  return result;
+}
+
+function readableResult(game) {
+  if (game.status === 'playing') return '进行中';
+  if (game.status === 'error') return '已中断';
+  if (game.winner === 1) return '黑方胜';
+  if (game.winner === 2) return '白方胜';
+  return '和棋';
+}
+
+function readableGame(game) {
+  const record = game.moves.map((move, index) => `${index + 1}. ${move.color === 1 ? 'BLACK' : 'WHITE'} ${move.row} ${move.col}`);
+  const initial = game.initial.map(move => `${move.color === 1 ? 'BLACK' : 'WHITE'} ${move.row} ${move.col}`);
+  const elapsed = game.moves.map(move => finiteNumber(move.elapsedMs, 0));
+  const doc = {
+    对局编号: game.gameNo || formatGameNo(parseGameNo(game.gameNo) || 0),
+    标题: game.title,
+    模式: { human: '人机对局', ai: '算法对局', local: '双人对局' }[game.mode] || game.mode,
+    对局ID: game.id,
+    黑方: readablePlayer(game.black),
+    白方: readablePlayer(game.white),
+    结果: readableResult(game),
+    结束原因: game.resultReason || null,
+    手数: game.moves.length,
+    初始局面: initial,
+    记录: record,
+    创建时间: game.createdAt,
+    更新时间: game.updatedAt
+  };
+  if (game.parentId) {
+    doc.父对局ID = game.parentId;
+    doc.分支手数 = game.branchFrom;
+  }
+  if (elapsed.some(value => value > 0)) doc.每手耗时毫秒 = elapsed;
+  return doc;
+}
+
+function readableFilter(filters) {
+  return {
+    关键词: filters.query || null,
+    模式: filters.mode ? ({ human: '人机对局', ai: '算法对局', local: '双人对局' }[filters.mode] || filters.mode) : null,
+    结果: filters.result === '1' ? '黑方胜' : filters.result === '2' ? '白方胜' : filters.result === '0' ? '和棋 / 未完' : null,
+    算法: filters.algorithm || null
+  };
+}
+
+function readableHistoryBundle(filters, selected) {
+  return {
+    格式: '五子棋算法对战台 · 可读对局记录',
+    版本: 1,
+    导出时间: now(),
+    筛选: readableFilter(filters),
+    统计: {
+      对局数: selected.length,
+      总手数: selected.reduce((sum, game) => sum + game.moves.length, 0),
+      黑方胜: selected.filter(game => game.status === 'finished' && game.winner === 1).length,
+      白方胜: selected.filter(game => game.status === 'finished' && game.winner === 2).length,
+      和棋: selected.filter(game => game.status === 'finished' && game.winner === 0).length,
+      未完: selected.filter(game => game.status !== 'finished').length
+    },
+    对局: selected.map(readableGame)
+  };
+}
+
+function readableFilename(base, extension = 'json') {
+  const safe = String(base || 'gomoku').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60) || 'gomoku';
+  return `${safe}.${extension}`;
 }
 
 function algorithmKey(player) {
@@ -1297,52 +1502,6 @@ async function deleteHistoryGames(rawFilters = {}, { confirmAll = false } = {}) 
   return { filters, ids, deleted: ids.length, backup: backupName };
 }
 
-function exportHistory(rawFilters = {}) {
-  const { filters: normalized, selected } = selectHistoryGames(rawFilters);
-  const { algorithm, mode: modeFilter, result: resultFilter, query: keyword } = normalized;
-  const summary = {
-    games: selected.length,
-    moves: selected.reduce((sum, game) => sum + game.moves.length, 0),
-    finished: selected.filter(game => game.status === 'finished').length,
-    unfinished: selected.filter(game => game.status !== 'finished').length,
-    blackWins: selected.filter(game => game.winner === 1).length,
-    whiteWins: selected.filter(game => game.winner === 2).length,
-    draws: selected.filter(game => game.status === 'finished' && game.winner === 0).length
-  };
-  const player = algorithm
-    ? selected.flatMap(game => [game.black, game.white]).find(item => algorithmKey(item) === algorithm)
-    : null;
-  const participation = algorithm ? selected.reduce((result, game) => {
-    const color = algorithmKey(game.black) === algorithm ? 1 : algorithmKey(game.white) === algorithm ? 2 : 0;
-    if (!color) return result;
-    if (color === 1) result.asBlack += 1; else result.asWhite += 1;
-    if (game.status !== 'finished') { result.unfinished += 1; return result; }
-    if (game.winner === 0) result.draws += 1;
-    else if (game.winner === color) result.wins += 1;
-    else result.losses += 1;
-    return result;
-  }, { wins: 0, losses: 0, draws: 0, unfinished: 0, asBlack: 0, asWhite: 0 }) : null;
-
-  return {
-    schema: 'gomoku-arena-history-v1',
-    version: 1,
-    exportedAt: now(),
-    algorithm: algorithm ? {
-      id: player?.algorithmId || null,
-      name: player?.name || algorithm.replace(/^(id|name):/, '')
-    } : null,
-    filter: {
-      algorithm: algorithm || null,
-      mode: modeFilter || null,
-      result: resultFilter || null,
-      query: keyword || null
-    },
-    summary,
-    participation,
-    games: selected.map(exportGame)
-  };
-}
-
 function getGame(id) {
   const game = games.get(id);
   if (!game) throw new HttpError(404, 'GAME_NOT_FOUND', `未找到对局 ${id}。`);
@@ -1385,6 +1544,17 @@ async function readJson(req) {
 
 function sendJson(res, status, value, headers = {}) {
   const body = JSON.stringify(value);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    ...headers
+  });
+  res.end(body);
+}
+
+function sendJsonPretty(res, status, value, headers = {}) {
+  const body = JSON.stringify(value, null, 2);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
@@ -1506,19 +1676,16 @@ async function handleApi(req, res, url) {
     return;
   }
   if (req.method === 'GET' && pathname === '/api/history/export') {
-    const algorithm = (url.searchParams.get('algorithm') || '').trim();
-    const mode = (url.searchParams.get('mode') || '').trim();
-    const result = (url.searchParams.get('result') || '').trim();
-    const query = (url.searchParams.get('q') || '').trim();
-    const bundle = exportHistory({ algorithm, mode, result, query });
-    const hasFilter = Boolean(bundle.filter.mode || bundle.filter.result || bundle.filter.query);
-    const name = bundle.algorithm ? bundle.algorithm.name : hasFilter ? 'filtered' : 'all';
+    const { filters, selected } = selectHistoryGames({
+      algorithm: (url.searchParams.get('algorithm') || '').trim(),
+      mode: (url.searchParams.get('mode') || '').trim(),
+      result: (url.searchParams.get('result') || '').trim(),
+      query: (url.searchParams.get('q') || '').trim()
+    });
+    const bundle = readableHistoryBundle(filters, selected);
     const stamp = now().slice(0, 19).replace(/[-:T]/g, '');
-    const safe = String(name).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || 'history';
-    const filename = hasFilter && !bundle.algorithm
-      ? `gomoku-filtered-${bundle.summary.games}-games-${stamp}.json`
-      : `gomoku-${safe}-${stamp}.json`;
-    sendJson(res, 200, bundle, {
+    const filename = readableFilename(`gomoku-history-${selected.length}games-${stamp}`);
+    sendJsonPretty(res, 200, bundle, {
       'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
     });
     return;
@@ -1548,8 +1715,8 @@ async function handleApi(req, res, url) {
     return;
   }
   if (req.method === 'POST' && pathname === '/api/games/import') {
-    const game = await importGame(await readJson(req));
-    sendJson(res, 201, { game });
+    const games = await importGame(await readJson(req));
+    sendJson(res, 201, { game: games[0], games });
     return;
   }
   if (req.method === 'POST' && pathname === '/api/games') {
@@ -1563,8 +1730,25 @@ async function handleApi(req, res, url) {
   let match = /^\/api\/games\/([^/]+)\/export$/.exec(pathname);
   if (match && req.method === 'GET') {
     const game = getGame(decodeURIComponent(match[1]));
-    const filename = `${String(game.title).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60) || game.id}.json`;
-    sendJson(res, 200, exportGame(game), {
+    const stamp = now().slice(0, 19).replace(/[-:T]/g, '');
+    const titleSlug = String(game.title).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40);
+    const filename = readableFilename(`gomoku-${game.gameNo || 'game'}-${titleSlug}-${stamp}`);
+    const bundle = {
+      格式: '五子棋算法对战台 · 可读对局记录',
+      版本: 1,
+      导出时间: now(),
+      筛选: readableFilter(normalizeHistoryFilters({})),
+      统计: {
+        对局数: 1,
+        总手数: game.moves.length,
+        黑方胜: game.status === 'finished' && game.winner === 1 ? 1 : 0,
+        白方胜: game.status === 'finished' && game.winner === 2 ? 1 : 0,
+        和棋: game.status === 'finished' && game.winner === 0 ? 1 : 0,
+        未完: game.status !== 'finished' ? 1 : 0
+      },
+      对局: [readableGame(game)]
+    };
+    sendJsonPretty(res, 200, bundle, {
       'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
     });
     return;

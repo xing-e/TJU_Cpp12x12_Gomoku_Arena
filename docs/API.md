@@ -109,7 +109,7 @@ BASE='http://127.0.0.1:4173'
 | GET | `/api/history/export` | 200 | 下载历史对局集合，支持关键词/模式/结果/算法组合筛选 |
 | POST | `/api/history/delete` | 200 | 删除当前筛选命中的历史对局，删除前自动备份 |
 | POST | `/api/games` | 201 | 创建对局 |
-| POST | `/api/games/import` | 201 | 导入文本或 JSON 对局日志 |
+| POST | `/api/games/import` | 201 | 导入可读 JSON、旧版 JSON 或坐标文本（可多局） |
 | GET | `/api/games/:id` | 200 | 获取单个对局完整内存记录 |
 | DELETE | `/api/games/:id` | 200 | 删除单个对局及历史记录 |
 | GET | `/api/games/:id/export` | 200 | 下载对局 JSON |
@@ -514,22 +514,54 @@ curl -OJ "$BASE/api/history/export?algorithm=id:builtin-dssbrain"
 curl -OJ "$BASE/api/history/export?q=a11&mode=ai&result=2"
 ```
 
-响应带 `Content-Disposition: attachment`。指定 `algorithm` 时文件名为 `gomoku-<算法名>-<时间戳>.json`；仅使用其他筛选条件时为 `gomoku-filtered-<局数>-games-<时间戳>.json`；无筛选时为 `gomoku-all-<时间戳>.json`。结构：
+响应带 `Content-Disposition: attachment`，文件名为 `gomoku-history-<局数>games-<时间戳>.json`，内容使用 **2 空格缩进**的可读 JSON。单局导出 `GET /api/games/:id/export` 使用完全相同的结构，仅包含一局，文件名为 `gomoku-<对局编号>-<标题>-<时间戳>.json`。
+
+结构（`记录` 中每行即一份可直接阅读的着法）：
 
 ```json
 {
-  "schema": "gomoku-arena-history-v1",
-  "version": 1,
-  "exportedAt": "ISO 时间",
-  "algorithm": { "id": "builtin-dssbrain", "name": "DSsBrain" },
-  "filter": { "algorithm": "id:builtin-dssbrain", "mode": "ai", "result": "1", "query": "a11" },
-  "summary": { "games": 12, "moves": 420, "finished": 8, "unfinished": 4, "blackWins": 5, "whiteWins": 3, "draws": 0 },
-  "participation": { "wins": 6, "losses": 2, "draws": 0, "unfinished": 4, "asBlack": 7, "asWhite": 5 },
-  "games": ["完整 Game / exportGame 对象"]
+  "格式": "五子棋算法对战台 · 可读对局记录",
+  "版本": 1,
+  "导出时间": "2026-12-06T00:10:00.000Z",
+  "筛选": {
+    "关键词": null,
+    "模式": "算法对局",
+    "结果": "白方胜",
+    "算法": "id:algo-xxxx"
+  },
+  "统计": {
+    "对局数": 1,
+    "总手数": 62,
+    "黑方胜": 0,
+    "白方胜": 1,
+    "和棋": 0,
+    "未完": 0
+  },
+  "对局": [
+    {
+      "对局编号": "G0001",
+      "标题": "gomoku-v4 vs a11",
+      "模式": "算法对局",
+      "对局ID": "cdfbce3d-...",
+      "黑方": { "类型": "算法", "名称": "gomoku-v4", "算法ID": "algo-eb37..." },
+      "白方": { "类型": "算法", "名称": "a11", "算法ID": "algo-ed0b..." },
+      "结果": "白方胜",
+      "结束原因": "five_in_a_row",
+      "手数": 62,
+      "初始局面": ["BLACK 5 6", "BLACK 6 5", "WHITE 5 5", "WHITE 6 6"],
+      "记录": ["1. BLACK 4 4", "2. WHITE 4 5", "3. BLACK 3 5"],
+      "创建时间": "2026-12-05T15:27:00.000Z",
+      "更新时间": "2026-12-05T15:37:00.000Z",
+      "每手耗时毫秒": [0, 1410, 980]
+    }
+  ]
 }
 ```
 
-`algorithm` 为空时 `algorithm` 与 `participation` 为 `null`，`games` 为按其他筛选条件过滤后的对局；`filter` 会如实回显生效条件，未使用的字段为 `null`。`participation.wins/losses/draws` 只统计已结束对局，`unfinished` 包含进行中与错误中断，`asBlack/asWhite` 为所选算法参与的全部对局数。
+- `每手耗时毫秒` 仅在存在算法耗时时出现，与 `记录` 一一对应；人工/导入着法为 `0`。
+- `筛选` 会如实回显生效条件，未使用的字段为 `null`。
+- `对局` 数组可直接作为导入日志回灌，着法、黑白方名称、算法 ID、结果与编号都会保留；编号已存在时会自动分配新的编号。
+- 旧版导出（`schema: "gomoku-arena-history-v1"`，含 `games` 数组）仍可导入，但新导出一律使用上述可读格式。
 
 ### 6.5 `POST /api/history/delete`
 
@@ -736,18 +768,58 @@ curl -X POST "$BASE/api/games/$GAME_ID/branch" \
 | `log` | 是 | JSON 对象、JSON 数组、JSON 文本字符串或坐标文本字符串 |
 | `filename` | 否 | 仅用于标题和 `imported` 事件；不会从磁盘读取此文件 |
 
-响应 201 `{ "game": Game }`。导入只建立复盘记录，**不会启动或恢复算法进程**。前端也禁止直接在导入记录上实时落子；续弈应创建分支。
+响应 201 `{ "game": Game, "games": [Game] }`。单局导入时 `games` 只有一个元素；导入本工具导出的历史文件时会一次创建多局，前端自动打开第一局并把其余写入历史。导入只建立复盘记录，**不会启动或恢复算法进程**。前端也禁止直接在导入记录上实时落子；续弈应创建分支。
 
 ### 9.1 JSON 导入结构
 
 `log` 可以直接是：
 
-1. 含 `moves` 的对象；
-2. `Move` 数组，等价于 `{ "moves": [...] }`；
-3. 含 `game` 对象的外层对象，此时优先使用 `log.game`；
-4. 上述内容的 JSON 字符串，或以 JSON 数组字符串表示的着法列表。
+1. 本工具新导出的可读 JSON（含 `对局` 数组，或单个含 `对局编号`/`记录` 的对象）；
+2. 旧版历史导出（`schema: "gomoku-arena-history-v1"`，含 `games` 数组）；
+3. 旧版单局导出或含 `moves` 的对象；
+4. `Move` 数组，等价于 `{ "moves": [...] }`；
+5. 含 `game` 对象的外层对象；
+6. 上述内容的 JSON 字符串，或以 JSON 数组字符串表示的着法列表。
 
-完整可识别字段：
+#### 可读格式（推荐，也是当前导出的格式）
+
+```json
+{
+  "格式": "五子棋算法对战台 · 可读对局记录",
+  "版本": 1,
+  "对局": [
+    {
+      "对局编号": "G0001",
+      "标题": "gomoku-v4 vs a11",
+      "模式": "算法对局",
+      "黑方": { "类型": "算法", "名称": "gomoku-v4", "算法ID": "algo-eb37..." },
+      "白方": { "类型": "算法", "名称": "a11", "算法ID": "algo-ed0b..." },
+      "结果": "白方胜",
+      "结束原因": "five_in_a_row",
+      "记录": ["1. BLACK 4 4", "2. WHITE 4 5", "3. BLACK 3 5"],
+      "每手耗时毫秒": [0, 1410, 980]
+    }
+  ]
+}
+```
+
+可识别键：
+
+| 键 | 含义 |
+|---|---|
+| `对局` | 对局数组；单局文件也使用只含一局的数组 |
+| `对局编号` | 如 `G0001`；编号未被占用时保留，否则自动分配新编号 |
+| `标题` | 对局标题，缺省时回退到文件名 |
+| `模式` | `算法对局` / `人机对局` / `双人对局`，也接受 `ai` / `human` / `local` |
+| `黑方`、`白方` | `{ 类型, 名称, 算法ID }`；`类型` 为“算法”或“人类” |
+| `结果` | `黑方胜` / `白方胜` / `和棋` / `进行中` / `已中断` |
+| `结束原因` | 原样保留为 `resultReason` |
+| `记录` | 着法字符串数组，支持 `1. BLACK 4 4`、`BLACK 4 4`、`PLACE 4 5`、`4 4` |
+| `初始局面` | 仅用于阅读，导入时会按规则重新生成，不参与 moves |
+| `每手耗时毫秒` | 与 `记录` 对齐的耗时数组，用于恢复算法耗时；可省略 |
+| `父对局ID`、`分支手数` | 可选，保留分支关系 |
+
+#### 旧版字段（仍兼容）
 
 ```json
 {
@@ -775,16 +847,16 @@ curl -X POST "$BASE/api/games/$GAME_ID/branch" \
 
 规则与默认值：
 
-- `moves` 必须存在且通过第 3.4 节校验。
-- 顶层 `black`/`white` 优先于 `players.black`/`players.white`。
+- `moves`（或可读格式的 `记录`）必须存在且通过第 3.4 节校验。
+- 顶层 `black`/`white` 优先于 `players.black`/`players.white`；可读格式的 `黑方`/`白方` 优先。
 - 导入玩家缺省为 `human`，名称为“导入黑方”/“导入白方”；算法玩家的 `algorithmId` 可缺失并转为空字符串，但之后创建分支时应选择有效算法。
-- `mode` 仅接受 `human`/`ai`/`local`，否则默认 `human`。
+- `mode` 仅接受 `human`/`ai`/`local`，否则默认 `human`；可读格式的中文模式名会转换。
 - `title` 缺省时使用 `filename` 的 basename（去掉最后一个扩展名），再缺省为“导入对局 YYYY-MM-DD”。
 - `status` 可为 `playing`/`finished`/`error`；缺省为 **`finished`**，即使导入着法本身尚未终局。
-- `winner` 仅接受数字 `0`/`1`/`2`；缺省使用动态着法推导结果。
+- `winner` 仅接受数字 `0`/`1`/`2`；缺省使用动态着法推导结果，可读格式会从 `结果` 推导。
 - `resultReason` 缺省使用推导原因；若无推导原因且状态为 `finished`，使用 `imported`。
 - `error` 仅在为对象时保留；`events` 仅保留其中对象项，然后追加 `imported` 事件。
-- 导出文件里的 `schema`、`id`、`createdAt`、`updatedAt`、`initial`、`stats`/`timings` 不会在导入时原样恢复：新导入生成新 ID 和创建时间，固定四子重新生成，统计由着法重新计算。
+- 导出文件里的 `对局ID`、创建时间、更新时间、`initial`、`stats` 不会原样恢复：新导入生成新 ID 和创建时间，固定四子重新生成，统计由着法重新计算；可读格式的 `每手耗时毫秒` 会恢复到对应着法。
 - `parentId` 仅字符串时保留，`branchFrom` 仅整数时保留。
 
 外层请求示例：
@@ -832,6 +904,7 @@ TURN 4 4
 ```
 
 - `BLACK`/`WHITE`/`黑`/`白` 行显式指定颜色，必须符合交替顺序。
+- 行首的手数编号会自动忽略，例如 `1. BLACK 4 4`、`12、WHITE 4 5` 与不带编号等价，便于直接粘贴导出的 `记录`。
 - `PLACE row col`、`TURN row col` 和裸 `row col` 不携带颜色，按数组顺序自动黑白交替。
 - 这些行在导入时都只是历史着法；`PLACE`/`TURN` 的协议方向差异不影响导入顺序。
 - 不要把初始四子写入日志的 `moves`。
@@ -856,7 +929,8 @@ curl -X POST "$BASE/api/games/import" \
 - 400 `INVALID_LOG`：`log` 类型不受支持。
 - 400 `EMPTY_LOG`：空白字符串。
 - 400 `INVALID_IMPORT_JSON`：以 `{` 或 `[` 开头但不是有效 JSON。
-- 400 `MOVES_REQUIRED`：解析结果没有 `moves` 数组。
+- 400 `MOVES_REQUIRED`：解析结果没有 `moves` 数组或可读 `记录`。
+- 400 `INVALID_IMPORT_ITEM`：多局导入中有对局缺少记录，整批取消。
 - 400 `INVALID_LOG_LINE`：文本行无法识别。
 - 400 动态着法校验错误：`INVALID_MOVES`、`TOO_MANY_MOVES`、`INVALID_MOVE`、`INVALID_COORDINATE`、`OCCUPIED`、`COLOR_ORDER`、`MOVES_AFTER_END`。
 
@@ -864,45 +938,38 @@ curl -X POST "$BASE/api/games/import" \
 
 ### `GET /api/games/:id/export`
 
-响应 200，`Content-Type: application/json; charset=utf-8`，并带 `Content-Disposition: attachment`。文件名由标题清理为仅含 ASCII 字母、数字、点、下划线和连字符，最多 60 字符；清理后为空则使用对局 ID。
+响应 200，`Content-Type: application/json; charset=utf-8`，带 `Content-Disposition: attachment`，内容为 **2 空格缩进的可读 JSON**。文件名格式为 `gomoku-<对局编号>-<清理后标题>-<时间戳>.json`，中文标题会被替换为下划线，为空时仅保留编号。
 
-导出对象字段：
+结构与 `GET /api/history/export` 完全相同（见 6.4），只是 `对局` 数组固定只包含一局：
 
 ```json
 {
-  "schema": "gomoku-arena-game-v1",
-  "id": "...",
-  "title": "...",
-  "mode": "ai",
-  "status": "finished",
-  "winner": 1,
-  "resultReason": "five_in_a_row",
-  "createdAt": "...",
-  "updatedAt": "...",
-  "parentId": null,
-  "branchFrom": null,
-  "initial": [],
-  "moves": [],
-  "players": { "black": {}, "white": {} },
-  "black": {},
-  "white": {},
-  "timings": {},
-  "stats": {},
-  "events": [],
-  "error": null
+  "格式": "五子棋算法对战台 · 可读对局记录",
+  "版本": 1,
+  "导出时间": "2026-12-06T00:10:00.000Z",
+  "统计": { "对局数": 1, "总手数": 62, "黑方胜": 0, "白方胜": 1, "和棋": 0, "未完": 0 },
+  "对局": [
+    {
+      "对局编号": "G0001",
+      "标题": "gomoku-v4 vs a11",
+      "模式": "算法对局",
+      "黑方": { "类型": "算法", "名称": "gomoku-v4", "算法ID": "algo-eb37..." },
+      "白方": { "类型": "算法", "名称": "a11", "算法ID": "algo-ed0b..." },
+      "结果": "白方胜",
+      "手数": 62,
+      "初始局面": ["BLACK 5 6", "BLACK 6 5", "WHITE 5 5", "WHITE 6 6"],
+      "记录": ["1. BLACK 4 4", "2. WHITE 4 5"],
+      "每手耗时毫秒": [0, 1410]
+    }
+  ]
 }
 ```
-
-- `players.black`/`players.white` 与顶层 `black`/`white` 内容相同。
-- `timings` 与 `stats` 内容相同。
-- `initial`、`moves` 等示例中的空数组仅表示结构，真实导出包含实际数据。
-- 与 `GET /api/games/:id` 的原始 `Game` 相比，导出增加 `schema`、`players`、`timings`，不包含 `turnStartedAt`。
 
 ```bash
 curl -OJ "$BASE/api/games/$GAME_ID/export"
 ```
 
-若要通过导入接口恢复导出的 JSON，应把整个导出对象放在外层请求的 `log` 字段中，或把导出 JSON 文本作为 `log` 字符串；不能把裸导出对象直接当作 `/api/games/import` 的整个请求体，因为外层必须含 `log`。导入会创建新对局 ID，并追加 `imported` 事件。
+导出的文件可以直接作为 `/api/games/import` 的 `log` 重新导入。应把整个导出对象放在外层 `log` 字段中（或把 JSON 文本作为 `log` 字符串），不能把裸导出对象当作整个请求体。导入会创建新对局 ID；若文件中的 `对局编号` 已被占用，会自动分配新编号。
 
 ## 11. 删除对局
 
@@ -930,7 +997,8 @@ curl -X DELETE "$BASE/api/games/$GAME_ID"
 
 | 路径 | 内容 |
 |---|---|
-| `data/history.json` | 全部 `Game`，文件外层通常为 `{ "schema": "gomoku-arena-history-v1", "games": [...] }` |
+| `data/history.json` | 全部 `Game`，外层为 `{ "schema": "gomoku-arena-history-v1", "nextGameNo": 4, "games": [...] }` |
+| `data/backups/` | 批量删除前的完整对局备份，可直接作为导入日志恢复 |
 | `data/algorithms.json` | 算法元数据，外层为 `{ "schema": "gomoku-arena-algorithms-v1", "algorithms": [...] }` |
 | `runtime/algorithms/<algorithm-id>/` | 上传源码及编译出的 `algorithm`（Windows 为 `algorithm.exe`） |
 | `examples/DSsBrain.cpp` | 内置算法源码，不复制为上传源码 |
