@@ -38,6 +38,7 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M7 4h10v4a5 5 0 0 1-10 0zM7 5H4v2a3 3 0 0 0 3 3M17 5h3v2a3 3 0 0 1-3 3M12 13v4M8 21h8M9 17h6"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4"/></symbol>
+    <symbol id="i-cap" viewBox="0 0 24 24"><path d="M3 9.5 12 5l9 4.5-9 4.5z"/><path d="M7 11.5V17c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5v-5.5"/><path d="M21 9.5v5"/></symbol>
   </svg>
 
   <header class="hero">
@@ -73,6 +74,7 @@
         <button class="nav-tab" data-view="tournaments" role="tab"><svg><use href="#i-trophy"/></svg>排位赛</button>
         <button class="nav-tab" data-view="history" role="tab"><svg><use href="#i-history"/></svg>历史与复盘</button>
         <button class="nav-tab" data-view="rules" role="tab"><svg><use href="#i-book"/></svg>规则与协议</button>
+        <button class="nav-tab" data-view="learn" role="tab"><svg><use href="#i-cap"/></svg>算法学习</button>
       </div>
       <button id="open-import" class="button button-ghost button-small"><svg><use href="#i-upload"/></svg>导入残局 / 日志</button>
     </div>
@@ -227,6 +229,27 @@
       <div id="history-list" class="history-list"></div>
     </section>
 
+    <section id="view-learn" class="app-view">
+      <div class="section-intro split-intro">
+        <div>
+          <p class="eyebrow">ALGORITHM NOTES · C++17</p>
+          <h2>算法学习</h2>
+          <p>从棋盘表示、评估函数到 α-β 剪枝与置换表，再到接入本平台的工程细节。每节都给出可直接改写的 C++ 片段。</p>
+        </div>
+        <label class="learn-search">
+          <svg><use href="#i-search"/></svg>
+          <input id="learn-filter" class="text-input" type="search" placeholder="搜索：剪枝 / 评估 / 协议" aria-label="搜索课程">
+        </label>
+      </div>
+      <div class="learn-layout">
+        <aside class="panel learn-list-panel">
+          <div id="learn-list" class="learn-list"></div>
+          <p class="learn-footnote">共 <strong id="learn-count">6</strong> 节 · 建议按顺序读，也可以直接跳到 α-β 剪枝。</p>
+        </aside>
+        <div id="learn-article" class="learn-article"></div>
+      </div>
+    </section>
+
     <section id="view-rules" class="app-view">
       <div class="section-intro"><p class="eyebrow">RULEBOOK · VER 2026</p><h2>规则与通信协议</h2><p>与课程作业一致的本机实现，便于在提交在线评测前排查协议与搜索问题。</p></div>
       <div class="rules-grid">
@@ -353,6 +376,7 @@
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <input id="cpp-file-input" type="file" accept=".cpp,.cc,.cxx" hidden>
   <input id="log-file-input" type="file" accept=".json,.log,.txt" hidden>
+  <script src="/learn.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
