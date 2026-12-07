@@ -22,6 +22,7 @@ const state = {
   busy: false, auto: false, replayPlaying: false, uploadSlot: null, pendingUpload: null, logFilename: 'pasted-log.txt',
   autoTimer: null, replayTimer: null, hover: null, boardSize: 0,
   tournaments: [], tournament: null, tournamentTimer: null, tournamentFocus: null,
+  learnLesson: (typeof LESSONS !== 'undefined' && LESSONS[0]) ? LESSONS[0].id : 'basics', learnFilter: '',
   tournamentDraft: { name: '', gamesPerPair: 2, selected: [] }, reopenTournamentAfterCompile: false
 };
 
@@ -115,7 +116,7 @@ function setBusy(value) {
   renderSetup();
 }
 
-const VIEWS = ['arena', 'algorithms', 'tournaments', 'history', 'rules'];
+const VIEWS = ['arena', 'algorithms', 'tournaments', 'history', 'rules', 'learn'];
 
 function switchView(view) {
   state.view = view;
@@ -126,6 +127,7 @@ function switchView(view) {
   if (view === 'algorithms') renderAlgorithms();
   if (view === 'tournaments') openTournamentView();
   else stopTournamentPolling();
+  if (view === 'learn') renderLearnView();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1019,6 +1021,54 @@ function stopTournamentPolling() {
   state.tournamentTimer = null;
 }
 
+function renderLearnView() {
+  const list = $('#learn-list');
+  const article = $('#learn-article');
+  if (!list || !article || typeof renderLessonArticle !== 'function') return;
+  list.innerHTML = renderLessonList(state.learnLesson, state.learnFilter);
+  article.innerHTML = renderLessonArticle(state.learnLesson);
+  const count = $('#learn-count');
+  if (count) count.textContent = String(LESSONS.length);
+}
+
+function openLesson(id) {
+  if (!LESSONS.some(item => item.id === id)) return;
+  state.learnLesson = id;
+  renderLearnView();
+  const article = $('#learn-article');
+  if (article && state.view === 'learn') article.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  history.replaceState(null, '', `#learn&lesson=${id}`);
+}
+
+function copyCode(button) {
+  const block = button.closest('.code-block');
+  const code = block ? block.querySelector('code') : null;
+  if (!code) return;
+  const text = code.textContent;
+  const done = () => {
+    const label = button.textContent;
+    button.textContent = '已复制';
+    setTimeout(() => { button.textContent = label; }, 1400);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, done) {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  try { document.execCommand('copy'); done(); } catch { toast('复制失败，请手动选择代码', 'error'); }
+  document.body.removeChild(area);
+}
+
 function renderTournamentList() {
   const list = state.tournaments;
   $('#tournament-count').textContent = list.length;
@@ -1297,6 +1347,10 @@ function bindEvents() {
     if (viewButton) { switchView(viewButton.dataset.view); return; }
     const viewLink = event.target.closest('[data-view-link]');
     if (viewLink) { event.preventDefault(); switchView(viewLink.dataset.viewLink); return; }
+    const lessonButton = event.target.closest('[data-lesson-id]');
+    if (lessonButton) { openLesson(lessonButton.dataset.lessonId); return; }
+    const copyButton = event.target.closest('[data-copy-code]');
+    if (copyButton) { copyCode(copyButton); return; }
     const modeButton = event.target.closest('[data-mode]');
     if (modeButton) {
       const context = modeButton.dataset.context;
@@ -1440,6 +1494,10 @@ function bindEvents() {
   });
   $('#confirm-import').addEventListener('click', importLog);
   $('#confirm-branch').addEventListener('click', confirmBranch);
+  const learnFilter = $('#learn-filter');
+  if (learnFilter) learnFilter.addEventListener('input', event => { state.learnFilter = event.target.value; renderLearnView(); });
+  const learnClear = () => { if (!state.learnFilter) renderLearnView(); };
+  if (learnFilter) learnFilter.addEventListener('search', learnClear);
   $('#branch-cursor').addEventListener('input', event => {
     state.branchCursor = Number(event.target.value);
     const move = state.branchCursor ? state.game.moves[state.branchCursor - 1] : null;
@@ -1493,6 +1551,10 @@ async function init() {
   const [initialView, ...hashRest] = location.hash.replace('#', '').split('&');
   if (VIEWS.includes(initialView) && initialView !== 'arena') switchView(initialView);
   const hashParams = new URLSearchParams(hashRest.join('&'));
+  if (initialView === 'learn' && hashParams.get('lesson')) {
+    state.learnLesson = hashParams.get('lesson');
+    renderLearnView();
+  }
   const deepGame = hashParams.get('game');
   if (deepGame) {
     try {
