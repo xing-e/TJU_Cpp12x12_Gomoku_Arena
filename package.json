@@ -1,8 +1,8 @@
 {
-  "name": "tju-cpp12x12-gomoku-arena",
-  "version": "1.3.1",
+  "name": "tongji-cpp12x12-gomoku-arena",
+  "version": "1.3.2",
   "private": true,
-  "description": "TJU C++ 12x12 Gomoku algorithm arena with real C++ compilation, replay and branching.",
+  "description": "Tongji C++ 12x12 Gomoku algorithm arena with real C++ compilation, replay and branching.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
