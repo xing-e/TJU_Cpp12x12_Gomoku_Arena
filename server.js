@@ -730,6 +730,34 @@ async function removeTournamentParticipant(tournament, participantId) {
   };
 }
 
+async function retryTournamentMatch(tournament, matchId) {
+  const match = tournament.matches.find(item => item.id === matchId);
+  if (!match) throw new HttpError(404, 'MATCH_NOT_FOUND', '未找到该场对阵。');
+  if (match.status !== 'error') {
+    throw new HttpError(409, 'MATCH_NOT_RETRYABLE', '只有异常中断的对阵可以重试。');
+  }
+  const discarded = {
+    games: Array.isArray(match.gameResults) ? match.gameResults.length : 0,
+    winsA: Number(match.winsA) || 0,
+    winsB: Number(match.winsB) || 0
+  };
+  match.status = 'pending';
+  match.progress = 0;
+  match.winsA = 0;
+  match.winsB = 0;
+  match.games = [];
+  match.gameResults = [];
+  match.error = null;
+  match.result = null;
+  match.startedAt = null;
+  match.finishedAt = null;
+  if (tournament.status === 'finished') tournament.status = 'running';
+  tournament.updatedAt = now();
+  await persistTournaments();
+  ensureTournamentWorker(tournament);
+  return { tournament: publicTournament(tournament), discarded };
+}
+
 function ensureTournamentWorker(tournament) {
   if (tournament.status !== 'running') return;
   if (tournamentWorkers.has(tournament.id)) return;
@@ -2102,6 +2130,13 @@ async function handleApi(req, res, url) {
     const tournament = getTournament(decodeURIComponent(participantItemMatch[1]));
     const result = await removeTournamentParticipant(tournament, decodeURIComponent(participantItemMatch[2]));
     sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+  const matchRetryMatch = /^\/api\/tournaments\/([^/]+)\/matches\/([^/]+)\/retry$/.exec(pathname);
+  if (matchRetryMatch && req.method === 'POST') {
+    const tournament = getTournament(decodeURIComponent(matchRetryMatch[1]));
+    const result = await retryTournamentMatch(tournament, decodeURIComponent(matchRetryMatch[2]));
+    sendJson(res, 200, result);
     return;
   }
   const tournamentStatusMatch = /^\/api\/tournaments\/([^/]+)\/(pause|resume)$/.exec(pathname);
