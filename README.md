@@ -3,7 +3,7 @@
   <h1>TJU C++ 12×12 五子棋算法对战台</h1>
   <p>面向 C++ 五子棋课程作业的可视化实验平台：真实编译、实时对局、算法排位赛、逐手复盘、残局分支。</p>
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-1.3.0-24594a?style=flat-square" />
+    <img alt="Version" src="https://img.shields.io/badge/version-1.3.1-24594a?style=flat-square" />
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-24594a?style=flat-square" />
     <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-24594a?style=flat-square" />
     <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-17-c6a96b?style=flat-square" />
@@ -132,8 +132,10 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 3. 积分规则与作业一致：**胜 3 分、平 1 分、负 0 分**；积分相同依次比较胜场、局分净胜、名称。
 4. 赛事进行中可随时在右侧“加入并生成对阵”追加算法，新算法会与所有既有算法补赛；也可直接“上传新算法加入”，编译成功后自动入赛并加入算法库。
 5. 支持暂停 / 继续：暂停在当前这一局结束后生效，恢复时从该对尚未打完的局次继续。
-6. 对阵明细里每一局都是可点击的复盘入口；积分榜“最近一局”也可直接复盘。
-7. 每局都会带上赛事标记写入历史，可在历史页按算法筛选后批量导出或删除。
+6. **点算法名**：积分榜和对阵明细里的算法名都可点击，点一下只显示该算法在本赛事的全部对局，再点“显示全部”回到完整列表。
+7. **管理算法**：右上“管理算法”可把某个算法移出赛事；移出后它在本赛事的全部对阵从积分榜撤销，对局本身仍留在历史与复盘里，算法库不受影响。
+8. 对阵明细里每一局都是可点击的复盘入口，标签直接写明结果（如 `第 1 局 黑胜`、`第 2 局 和棋`）；积分榜“最近一局”也可直接复盘。
+9. 每局都会带上赛事标记写入历史，可在历史页按算法筛选后批量导出或删除。
 
 ### 导入算法
 
@@ -222,6 +224,7 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 | POST | `/api/tournaments` | 创建排位赛并自动开赛 |
 | GET | `/api/tournaments/:id` | 赛事详情：积分榜、对阵、逐局结果 |
 | POST | `/api/tournaments/:id/participants` | 赛事中途追加参赛算法 |
+| DELETE | `/api/tournaments/:id/participants/:pid` | 把某算法移出赛事（撤销其全部对阵） |
 | POST | `/api/tournaments/:id/pause` \| `/resume` | 暂停 / 继续 |
 | DELETE | `/api/tournaments/:id` | 删除赛事（已下完的对局仍保留在历史） |
 | GET | `/api/history` | 全部历史对局 |
@@ -373,6 +376,8 @@ npm start       # 启动本地服务
 - 算法删除通过验证：内置保护、进行中对局占用拒绝、结束后删除均符合预期。
 - 排位赛通过验证：6 个真实算法、15 组对阵全部由后台自动开赛；某组两局各自白胜时判为平局、双方各得 1 分，2:0 时胜方得 3 分；积分榜排序与并列名次正确。
 - 排位赛中途追加算法、暂停（当前局结束后生效、保留已下局次）、继续、删除赛事均按预期工作，已下完的对局带 `tournament` 标记保留在历史中。
+- 移出参赛算法通过验证：撤销该算法的全部对阵并重算积分榜，对局仍在历史中；重复移出返回 `PARTICIPANT_NOT_FOUND`，只剩一个算法时返回 `LAST_PARTICIPANT`。
+- 积分榜与对阵明细的算法名可点击筛选，只显示该算法在本赛事的对局，可一键恢复全部。
 - 算法命名与源码下载通过验证：导入时命名、重名拒绝、`GET /api/algorithms/:id/source` 可取回与上传一致的源码。
 - 发布包不包含任何本机历史对局，算法库仅保留 `builtin-dssbrain`。
 - Windows 启动器能启动服务、通过健康检查并打开网页。

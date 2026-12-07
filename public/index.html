@@ -342,8 +342,14 @@
         <button id="confirm-tournament" class="button button-primary"><svg><use href="#i-trophy"/></svg>创建并开始排位</button>
       </div>
     </section>
+    <section id="tournament-manage-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tournament-manage-title">
+      <button class="modal-close icon-button" data-close-modal><svg><use href="#i-close"/></svg></button>
+      <p class="section-kicker">MANAGE ENTRIES</p><h2 id="tournament-manage-title">管理参赛算法</h2>
+      <p id="tournament-manage-note" class="modal-description"></p>
+      <div id="tournament-manage-list" class="manage-list"></div>
+      <div class="modal-actions"><button class="button button-primary" data-close-modal>完成</button></div>
+    </section>
   </div>
-
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <input id="cpp-file-input" type="file" accept=".cpp,.cc,.cxx" hidden>
   <input id="log-file-input" type="file" accept=".json,.log,.txt" hidden>

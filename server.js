@@ -707,6 +707,29 @@ async function addTournamentParticipant(tournament, body) {
   return publicTournament(tournament);
 }
 
+async function removeTournamentParticipant(tournament, participantId) {
+  const participant = tournamentParticipant(tournament, participantId);
+  if (!participant) throw new HttpError(404, 'PARTICIPANT_NOT_FOUND', '该算法不在本赛事中。');
+  if (tournament.participants.length <= 1) {
+    throw new HttpError(409, 'LAST_PARTICIPANT', '赛事至少要保留一个算法；如果不再需要这场赛事，请直接删除赛事。');
+  }
+  const removedMatches = tournament.matches.filter(match => match.a === participantId || match.b === participantId);
+  const removedGames = removedMatches.reduce((total, match) => total + (Array.isArray(match.games) ? match.games.length : 0), 0);
+  tournament.participants = tournament.participants.filter(item => item.id !== participantId);
+  tournament.matches = tournament.matches.filter(match => match.a !== participantId && match.b !== participantId);
+  tournament.updatedAt = now();
+  if (tournament.participants.length < 2 && tournament.status !== 'paused') tournament.status = 'finished';
+  await persistTournaments();
+  return {
+    tournament: publicTournament(tournament),
+    removed: {
+      participant: { id: participant.id, name: participant.name, algorithmId: participant.algorithmId },
+      matches: removedMatches.length,
+      games: removedGames
+    }
+  };
+}
+
 function ensureTournamentWorker(tournament) {
   if (tournament.status !== 'running') return;
   if (tournamentWorkers.has(tournament.id)) return;
@@ -2072,6 +2095,13 @@ async function handleApi(req, res, url) {
   if (participantMatch && req.method === 'POST') {
     const tournament = getTournament(decodeURIComponent(participantMatch[1]));
     sendJson(res, 201, { tournament: await addTournamentParticipant(tournament, await readJson(req)) });
+    return;
+  }
+  const participantItemMatch = /^\/api\/tournaments\/([^/]+)\/participants\/([^/]+)$/.exec(pathname);
+  if (participantItemMatch && req.method === 'DELETE') {
+    const tournament = getTournament(decodeURIComponent(participantItemMatch[1]));
+    const result = await removeTournamentParticipant(tournament, decodeURIComponent(participantItemMatch[2]));
+    sendJson(res, 200, { ok: true, ...result });
     return;
   }
   const tournamentStatusMatch = /^\/api\/tournaments\/([^/]+)\/(pause|resume)$/.exec(pathname);

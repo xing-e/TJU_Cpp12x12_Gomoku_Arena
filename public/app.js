@@ -21,7 +21,7 @@ const state = {
   branchAlgo: { 1: 'builtin-dssbrain', 2: 'builtin-dssbrain' },
   busy: false, auto: false, replayPlaying: false, uploadSlot: null, pendingUpload: null, logFilename: 'pasted-log.txt',
   autoTimer: null, replayTimer: null, hover: null, boardSize: 0,
-  tournaments: [], tournament: null, tournamentTimer: null,
+  tournaments: [], tournament: null, tournamentTimer: null, tournamentFocus: null,
   tournamentDraft: { name: '', gamesPerPair: 2, selected: [] }, reopenTournamentAfterCompile: false
 };
 
@@ -988,6 +988,7 @@ async function loadTournaments(render = true) {
 
 async function openTournament(id, render = true) {
   const { tournament } = await api(`/api/tournaments/${encodeURIComponent(id)}`);
+  if (state.tournament && state.tournament.id !== id) state.tournamentFocus = null;
   state.tournament = tournament;
   if (render) {
     renderTournamentList();
@@ -1029,6 +1030,12 @@ function renderTournamentList() {
   </button>`).join('') : `<div class="list-empty">还没有排位赛。点击右上角“新建排位赛”开始。</div>`;
 }
 
+function gameChipLabel(game, index) {
+  const result = game.winner === 1 ? '黑胜' : game.winner === 2 ? '白胜' : '和棋';
+  const stone = game.winner === 1 ? 'black' : game.winner === 2 ? 'white' : 'draw';
+  return `<i class="chip-stone ${stone}"></i>第 ${index + 1} 局 ${result}`;
+}
+
 function renderTournamentDetail() {
   const box = $('#tournament-detail');
   const tournament = state.tournament;
@@ -1051,9 +1058,9 @@ function renderTournamentDetail() {
     <thead><tr><th>名次</th><th>算法</th><th>积分</th><th>场次</th><th>胜 / 平 / 负</th><th>局分</th><th>最近一局</th></tr></thead>
     <tbody>${standings.map(row => {
       const alias = algoName(row.algorithmId);
-      return `<tr class="${row.rank === 1 && row.played ? 'top-rank' : ''}">
+      return `<tr class="${row.rank === 1 && row.played ? 'top-rank' : ''}${state.tournamentFocus === row.id ? ' focused' : ''}">
       <td><span class="rank-badge rank-${row.rank <= 3 ? row.rank : 'rest'}">${row.rank}</span></td>
-      <td class="standings-name"><strong>${escapeHtml(row.name)}</strong>${alias && alias !== row.name ? `<small>${escapeHtml(alias)}</small>` : ''}</td>
+      <td class="standings-name"><button type="button" class="name-btn" data-focus-participant="${escapeHtml(row.id)}" title="查看该算法在本赛事的全部对局"><strong>${escapeHtml(row.name)}</strong></button>${alias && alias !== row.name ? `<small>${escapeHtml(alias)}</small>` : ''}</td>
       <td><strong class="points">${row.points}</strong></td>
       <td>${row.played}</td>
       <td><span class="record win">${row.wins}</span> / <span class="record draw">${row.draws}</span> / <span class="record loss">${row.losses}</span></td>
@@ -1061,12 +1068,20 @@ function renderTournamentDetail() {
       <td>${row.lastGameId ? `<button class="text-button" data-replay-id="${escapeHtml(row.lastGameId)}">复盘</button>` : '—'}</td>
     </tr>`;
     }).join('')}</tbody></table>` : `<div class="list-empty">还没有算法参赛。</div>`;
-  const matchesHtml = (tournament.matches || []).map(match => {
+  const focus = state.tournamentFocus ? tournament.participants.find(item => item.id === state.tournamentFocus) : null;
+  const allMatches = tournament.matches || [];
+  const shownMatches = focus ? allMatches.filter(match => match.a === focus.id || match.b === focus.id) : allMatches;
+  const focusBar = focus
+    ? `<div class="focus-bar">${icon('search')}<span>只看 <strong>${escapeHtml(focus.name)}</strong> 的对局 · 共 ${shownMatches.length} 场</span><button type="button" class="text-button" data-clear-focus>显示全部</button></div>`
+    : '';
+  const matchesHtml = shownMatches.map(match => {
     const games = match.gameResults || [];
-    return `<div class="match-row ${match.status}">
-      <div class="match-name"><strong>${escapeHtml(match.aName)}</strong><span>vs</span><strong>${escapeHtml(match.bName)}</strong></div>
+    const aActive = focus && match.a === focus.id;
+    const bActive = focus && match.b === focus.id;
+    return `<div class="match-row ${match.status}${aActive || bActive ? ' focused' : ''}">
+      <div class="match-name"><button type="button" class="name-btn ${aActive ? 'active' : ''}" data-focus-participant="${escapeHtml(match.a)}"><strong>${escapeHtml(match.aName)}</strong></button><span>vs</span><button type="button" class="name-btn ${bActive ? 'active' : ''}" data-focus-participant="${escapeHtml(match.b)}"><strong>${escapeHtml(match.bName)}</strong></button></div>
       <div class="match-score"><strong>${match.winsA}</strong><span>:</span><strong>${match.winsB}</strong></div>
-      <div class="match-games">${games.length ? games.map((game, index) => `<button class="game-chip ${game.winner ? (game.winnerIsA ? 'side-a' : 'side-b') : 'draw'}" data-replay-id="${escapeHtml(game.id)}" title="第 ${index + 1} 局 · ${game.aIsBlack ? `${match.aName} 执黑` : `${match.bName} 执黑`} · ${game.moves} 手">${index + 1}<em>${game.winner ? (game.winnerIsA ? 'A' : 'B') : '和'}</em></button>`).join('') : '<span class="match-empty">尚无对局</span>'}</div>
+      <div class="match-games">${games.length ? games.map((game, index) => `<button class="game-chip ${game.winner ? (game.winnerIsA ? 'side-a' : 'side-b') : 'draw'}" data-replay-id="${escapeHtml(game.id)}" title="第 ${index + 1} 局 · ${game.aIsBlack ? `${match.aName} 执黑` : `${match.bName} 执黑`} · ${game.winner === 1 ? '黑方获胜' : game.winner === 2 ? '白方获胜' : '和棋'} · ${game.moves} 手">${gameChipLabel(game, index)}</button>`).join('') : '<span class="match-empty">尚无对局</span>'}</div>
       <span class="match-status ${match.status}">${MATCH_STATUS[match.status] || match.status}</span>
     </div>`;
   }).join('');
@@ -1079,6 +1094,7 @@ function renderTournamentDetail() {
       </div>
       <div class="tournament-actions">
         <button class="icon-button" id="refresh-tournament" title="立即刷新">${icon('refresh')}</button>
+        <button class="button button-outline button-small" id="manage-tournament">${icon('more')}管理算法</button>
         <button class="button button-outline button-small" id="toggle-tournament" ${tournament.status === 'finished' && !progress.pending ? 'disabled' : ''}>${icon(tournament.status === 'running' ? 'pause' : 'play')}${tournament.status === 'running' ? '暂停' : '继续'}</button>
         <button class="button button-ghost button-small" id="delete-tournament">${icon('trash')}删除赛事</button>
       </div>
@@ -1093,12 +1109,55 @@ function renderTournamentDetail() {
       <button class="button button-outline button-small" id="tournament-add-participant" ${available.length ? '' : 'disabled'}>${icon('plus')}加入并生成对阵</button>
       <button class="upload-inline" data-upload-slot="tournament-add">${icon('upload')}上传新算法加入</button>
     </div>
-    <div class="match-list-head"><strong>对阵明细</strong><span>${progress.done} 场完成${progress.running ? ' · 1 场进行中' : ''} · ${progress.pending} 场待赛${progress.error ? ` · ${progress.error} 场异常` : ''}</span></div>
-    <div class="match-list">${matchesHtml || '<div class="list-empty">暂无对阵。</div>'}</div>
+    ${focusBar}
+    <div class="match-list-head"><strong>对阵明细</strong><span>${shownMatches.length} 场${focus ? '（已筛选）' : ''} · ${progress.done} 场完成${progress.running ? ' · 1 场进行中' : ''} · ${progress.pending} 场待赛${progress.error ? ` · ${progress.error} 场异常` : ''}</span></div>
+    <div class="match-list" id="tournament-match-list">${matchesHtml || '<div class="list-empty">暂无对阵。</div>'}</div>
   </div>`;
   if (keepValue) {
     const select = $('#tournament-add-algorithm');
     if (select && [...select.options].some(option => option.value === keepValue)) select.value = keepValue;
+  }
+}
+
+function openTournamentManage() {
+  const tournament = state.tournament;
+  if (!tournament) return;
+  const rows = tournament.participants.map(participant => {
+    const row = (tournament.standings || []).find(item => item.id === participant.id) || {};
+    return `<div class="manage-row">
+      <div class="manage-main">
+        <strong>${escapeHtml(participant.name)}</strong>
+        <small>${row.played || 0} 场 · ${row.points || 0} 分 · 胜 ${row.wins || 0} 平 ${row.draws || 0} 负 ${row.losses || 0}</small>
+      </div>
+      <button type="button" class="button button-ghost button-small manage-remove" data-remove-participant="${escapeHtml(participant.id)}" data-participant-name="${escapeHtml(participant.name)}">${icon('trash')}移出赛事</button>
+    </div>`;
+  }).join('');
+  $('#tournament-manage-list').innerHTML = rows || '<div class="list-empty">还没有算法参赛。</div>';
+  $('#tournament-manage-note').textContent = tournament.participants.length <= 1
+    ? '赛事至少要保留一个算法；如果不再需要这场赛事，请直接删除赛事。'
+    : '移出后，该算法在本赛事的全部对阵（含已下完的局）会从积分榜撤销；对局本身仍保留在历史与复盘中。';
+  openModal('tournament-manage-modal');
+}
+
+async function removeTournamentParticipant(participantId, name) {
+  if (!state.tournament) return;
+  const tournamentName = state.tournament.name;
+  const confirmed = window.confirm(`把“${name}”移出赛事“${tournamentName}”？
+
+该算法在本赛事的全部对阵会从积分榜撤销，已下完的对局仍保留在历史中，不影响算法库本身。`);
+  if (!confirmed) return;
+  try {
+    const result = await api(`/api/tournaments/${encodeURIComponent(state.tournament.id)}/participants/${encodeURIComponent(participantId)}`, { method: 'DELETE' });
+    state.tournament = result.tournament;
+    if (state.tournamentFocus === participantId) state.tournamentFocus = null;
+    await loadTournaments(false);
+    renderTournamentList();
+    renderTournamentDetail();
+    openTournamentManage();
+    const removed = result.removed || {};
+    toast(`已移出“${name}”，撤销 ${removed.matches || 0} 场对阵（${removed.games || 0} 局）。`);
+  } catch (error) {
+    toast(error.message, 'error', 7000);
   }
 }
 
@@ -1230,6 +1289,24 @@ function bindEvents() {
     if (event.target.closest('#delete-tournament')) { deleteTournament(); return; }
     if (event.target.closest('#refresh-tournament')) { openTournamentView(); return; }
     if (event.target.closest('#tournament-add-participant')) { addTournamentParticipant(); return; }
+    if (event.target.closest('#manage-tournament')) { openTournamentManage(); return; }
+    const focusTarget = event.target.closest('[data-focus-participant]');
+    if (focusTarget) {
+      state.tournamentFocus = focusTarget.dataset.focusParticipant;
+      renderTournamentDetail();
+      $('#tournament-match-list')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (event.target.closest('[data-clear-focus]')) {
+      state.tournamentFocus = null;
+      renderTournamentDetail();
+      return;
+    }
+    const removeTarget = event.target.closest('[data-remove-participant]');
+    if (removeTarget) {
+      removeTournamentParticipant(removeTarget.dataset.removeParticipant, removeTarget.dataset.participantName || '');
+      return;
+    }
     if (event.target.closest('#open-import') || event.target.closest('[data-open-import]')) { openModal('import-modal'); return; }
     if (event.target.closest('[data-close-modal]')) {
       const reopen = state.reopenTournamentAfterCompile;

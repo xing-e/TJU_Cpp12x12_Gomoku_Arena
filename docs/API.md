@@ -1086,6 +1086,33 @@ curl -X POST "$BASE/api/tournaments" -H "Content-Type: application/json" \
 - 404 `ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`
 - 409 `ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`
 
+```bash
+curl -X POST "$BASE/api/tournaments/$ID/participants" -H "Content-Type: application/json" \
+  -d '{"algorithmId":"algo-xxxxxxxx"}'
+```
+
+### 12.5.1 `DELETE /api/tournaments/:id/participants/:pid`
+
+把某个算法移出赛事。`:pid` 是参赛者 ID（`p-...`，来自 `participants[].id` 或 `standings[].id`），不是 `algorithmId`。
+
+- 200：
+
+```json
+{
+  "ok": true,
+  "tournament": { "...": "更新后的赛事" },
+  "removed": { "participant": { "id": "p-...", "name": "...", "algorithmId": "..." }, "matches": 2, "games": 4 }
+}
+```
+
+- 语义：移除该参赛者、删除它参与的全部对阵（含已完成的），积分榜按剩余对阵重算。**对局本身不删除**，仍留在 `/api/history` 且带 `game.tournament` 标记，可继续复盘或导出。算法库中的算法不受影响。
+- 只剩一个算法时拒绝：409 `LAST_PARTICIPANT`（应直接删除赛事）。
+- 404 `PARTICIPANT_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`。
+
+```bash
+curl -X DELETE "$BASE/api/tournaments/$ID/participants/p-xxxxxxxx"
+```
+
 ### 12.6 `POST /api/tournaments/:id/pause` 与 `/resume`
 
 - `pause`：`status` 改为 `paused`。**当前正在下的那一局会走完**，之后该对阵回到 `pending`，已完成的局次保留在 `match.progress` 中。
@@ -1142,7 +1169,7 @@ curl "$BASE/app.js"
 
 ### HTTP 请求/输入错误
 
-`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`、`NOT_ENOUGH_ALGORITHMS`、`ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
+`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`、`NOT_ENOUGH_ALGORITHMS`、`ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`、`PARTICIPANT_NOT_FOUND`、`LAST_PARTICIPANT`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
 
 ### 源码/编译错误
 
