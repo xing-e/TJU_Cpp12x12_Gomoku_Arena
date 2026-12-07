@@ -1022,11 +1022,11 @@ curl -OJ "$BASE/api/algorithms/algo-xxxxxxxx/source"
   "tournaments": [
     {
       "id": "tour-9d8e04c6-6827-47f2-a788-ed0664365510",
-      "name": "Ver4 / Ver5 版本排位赛",
+      "name": "6 月算法联赛",
       "status": "running",
       "participantCount": 6,
       "gamesPerPair": 2,
-      "leader": { "name": "Ver4.00", "points": 3 },
+      "leader": { "name": "Gomoku Beta", "points": 3 },
       "progress": { "matches": 15, "done": 1 },
       "createdAt": "2026-12-07T14:19:12.771Z",
       "updatedAt": "2026-12-07T14:25:40.115Z"
