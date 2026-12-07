@@ -11,3 +11,5 @@
 *.ico binary
 *.png binary
 *.pdf binary
+*.bat text eol=crlf
+*.svg text eol=lf

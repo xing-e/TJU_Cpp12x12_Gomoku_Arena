@@ -104,6 +104,7 @@ BASE='http://127.0.0.1:4173'
 | GET | `/api/health` | 200 | 服务、Node.js 与编译器状态 |
 | GET | `/api/algorithms` | 200 | 算法列表，并确保内置算法可用 |
 | POST | `/api/algorithms` | 201 | 上传并编译 C++ 源码 |
+| GET | `/api/algorithms/:id/source` | 200 | 下载算法源码副本（内置取 `examples/`） |
 | DELETE | `/api/algorithms/:id` | 200 | 删除本地导入的算法及其源码、编译产物 |
 | GET | `/api/history` | 200 | 全部历史对局，按更新时间倒序 |
 | GET | `/api/history/export` | 200 | 下载历史对局集合，支持关键词/模式/结果/算法组合筛选 |
@@ -117,6 +118,13 @@ BASE='http://127.0.0.1:4173'
 | POST | `/api/games/:id/turn` | 200 | 驱动当前算法玩家落一手 |
 | POST | `/api/games/:id/branch` | 201 | 从动态着法前缀创建分支 |
 | POST | `/api/games/:id/resign` | 200 | 指定一方认输 |
+| GET | `/api/tournaments` | 200 | 排位赛列表（含进度、领先者） |
+| POST | `/api/tournaments` | 201 | 创建排位赛并自动开赛 |
+| GET | `/api/tournaments/:id` | 200 | 赛事详情：积分榜、对阵、逐局结果 |
+| POST | `/api/tournaments/:id/participants` | 201 | 中途追加参赛算法 |
+| POST | `/api/tournaments/:id/pause` | 200 | 暂停赛事 |
+| POST | `/api/tournaments/:id/resume` | 200 | 继续赛事 |
+| DELETE | `/api/tournaments/:id` | 200 | 删除赛事（对局记录保留在历史） |
 
 另有静态资源路由：`GET`/`HEAD` 所有非 `/api/` 路径，从 `public/` 提供文件；`/` 映射到 `public/index.html`，目录会尝试其 `index.html`。静态服务拒绝目录逃逸和符号链接跳出 `public/`。本文重点为 JSON API。
 
@@ -991,7 +999,109 @@ curl -X DELETE "$BASE/api/games/$GAME_ID"
 - 删除不可撤销。
 - 只删除指定记录，不级联删除其父局或以它为父局的分支，也不删除算法。
 
-## 12. 历史与算法持久化
+## 12. 源码下载与排位赛
+
+### 12.1 `GET /api/algorithms/:id/source`
+
+下载该算法的源码副本：内置算法取 `examples/<filename>`，导入算法取 `runtime/algorithms/<id>/<filename>`。
+
+- 成功：200，`Content-Type: text/plain; charset=utf-8`，`Content-Disposition: attachment`，`filename*` 为 `<算法名>-<原始文件名>`。
+- 404 `ALGORITHM_NOT_FOUND`：算法不存在。
+
+```bash
+curl -OJ "$BASE/api/algorithms/builtin-dssbrain/source"
+curl -OJ "$BASE/api/algorithms/algo-xxxxxxxx/source"
+```
+
+### 12.2 `GET /api/tournaments`
+
+按 `updatedAt` 倒序返回摘要（不含对阵明细）：
+
+```json
+{
+  "tournaments": [
+    {
+      "id": "tour-9d8e04c6-6827-47f2-a788-ed0664365510",
+      "name": "Ver4 / Ver5 版本排位赛",
+      "status": "running",
+      "participantCount": 6,
+      "gamesPerPair": 2,
+      "leader": { "name": "Ver4.00", "points": 3 },
+      "progress": { "matches": 15, "done": 1 },
+      "createdAt": "2026-12-07T14:19:12.771Z",
+      "updatedAt": "2026-12-07T14:25:40.115Z"
+    }
+  ]
+}
+```
+
+`leader` 仅在该赛事已有完成的对阵时给出，否则为 `null`。
+
+### 12.3 `POST /api/tournaments`
+
+创建并立即开赛。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `name` | string | 赛事名称，必填，最长 120 字符 |
+| `gamesPerPair` | int | 每对算法对局数，取 `2/4/6/8/10`，缺省 2；奇数局按 A、B、A… 交替先手，因此偶数局天然黑白各半 |
+| `algorithmIds` | string[] | 至少 2 个算法 ID，重复项自动去重，按数组顺序决定对阵顺序 |
+
+- 201：`{ "tournament": <Tournament> }`，此时 `status = "running"`，后台串行开赛。
+- 400 `INVALID_NAME`、`INVALID_BODY`、`NOT_ENOUGH_ALGORITHMS`
+- 404 `ALGORITHM_NOT_FOUND`
+- 409 `DUPLICATE_PARTICIPANT_NAME`：同一赛事内出现同名算法，需先重命名
+
+```bash
+curl -X POST "$BASE/api/tournaments" -H "Content-Type: application/json" \
+  -d '{"name":"6 月算法联赛","gamesPerPair":2,"algorithmIds":["builtin-dssbrain","algo-xxxxxxxx"]}'
+```
+
+### 12.4 `GET /api/tournaments/:id`
+
+返回 `{ "tournament": ... }`：
+
+| 字段 | 说明 |
+|---|---|
+| `status` | `running` / `paused` / `finished` |
+| `gamesPerPair` | 每对算法局数 |
+| `participants[]` | `{ id, name, algorithmId, addedAt }`；`id` 是参赛者 ID（`p-...`），不是算法 ID |
+| `standings[]` | 积分榜，见下 |
+| `progress` | `{ matches, done, pending, running, error }` |
+| `currentMatch` | 正在进行的对阵摘要 `{ id, a, b, games, winsA, winsB }` 或 `null` |
+| `matches[]` | `{ id, a, b, aName, bName, status, result, winsA, winsB, progress, games[], gameResults[], error, startedAt, finishedAt }` |
+
+`standings[]` 每行：`rank`、`id`、`name`、`algorithmId`、`wins`、`draws`、`losses`、`played`、`points`、`gameWins`、`gameLosses`、`lastGameId`（该算法最近一局的 `game.id`，可直接 `/api/games/:id` 复盘）。
+
+计分与排序：**胜 3 分、平 1 分、负 0 分**；依次比较 `points` → `wins` → `gameWins - gameLosses` → 名称（`zh-Hans-CN`）。三项完全并列时共享同一 `rank`。
+
+`matches[].gameResults[]` 每项：`{ id, winner, aIsBlack, winnerIsA, moves, reason, status }`。`winner` 为 1/2/0（黑/白/和），`winnerIsA` 表示 A 方是否获胜。
+
+### 12.5 `POST /api/tournaments/:id/participants`
+
+中途追加参赛算法，请求体 `{ "algorithmId": "algo-..." }`。
+
+- 201：`{ "tournament": ... }`。新算法会与所有既有算法补齐一轮对阵；若赛事已 `finished`，会重新变为 `running` 并继续开赛。
+- 400 `ALGORITHM_REQUIRED`
+- 404 `ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`
+- 409 `ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`
+
+### 12.6 `POST /api/tournaments/:id/pause` 与 `/resume`
+
+- `pause`：`status` 改为 `paused`。**当前正在下的那一局会走完**，之后该对阵回到 `pending`，已完成的局次保留在 `match.progress` 中。
+- `resume`：`status` 改为 `running`，从该对未完成的局次继续，不会重下已完成的局。
+- 均为 200：`{ "tournament": ... }`。
+
+### 12.7 `DELETE /api/tournaments/:id`
+
+删除赛事本身。200：`{ "ok": true, "id": "..." }`。已经下完的对局仍保留在 `/api/history`，并带有 `game.tournament = { id, name, matchId, round }` 标记，可继续复盘、导出或删除。
+
+### 12.8 持久化与重启
+
+- 赛事写入 `data/tournaments.json`（原子写入，与历史、算法库同级的独立文件）。
+- 服务重启后：`running` 赛事降级为 `paused`；重启瞬间仍在进行的那一组对阵会重置为 `pending`，其已完成的局次与积分榜成绩保留，需手动 `POST /api/tournaments/:id/resume` 才会继续（重启后没有活动算法子进程，无法自动续弈）。
+
+## 13. 历史与算法持久化
 
 服务使用本地 JSON 文件和运行目录，不使用数据库。
 
@@ -1013,7 +1123,7 @@ curl -X DELETE "$BASE/api/games/$GAME_ID"
 - 算法可执行文件缺失时会按已保存源码重编译；内置算法还会根据源码 SHA-256/大小变化更新元数据并重编译。
 - 内存限制、进程隔离和权限隔离不是该持久化机制的一部分，仍须遵守本机安全边界。
 
-## 13. 静态资源与附加错误
+## 14. 静态资源与附加错误
 
 所有非 `/api/` 路径进入静态文件服务：
 
@@ -1028,11 +1138,11 @@ curl -I "$BASE/"
 curl "$BASE/app.js"
 ```
 
-## 14. 错误码速查
+## 15. 错误码速查
 
 ### HTTP 请求/输入错误
 
-`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
+`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`、`NOT_ENOUGH_ALGORITHMS`、`ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
 
 ### 源码/编译错误
 

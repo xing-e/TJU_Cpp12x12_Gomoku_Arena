@@ -15,6 +15,7 @@ const RUNTIME_DIR = path.join(ROOT, 'runtime');
 const ALGORITHM_DIR = path.join(RUNTIME_DIR, 'algorithms');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
 const ALGORITHMS_FILE = path.join(DATA_DIR, 'algorithms.json');
+const TOURNAMENTS_FILE = path.join(DATA_DIR, 'tournaments.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
@@ -42,9 +43,12 @@ const BUILT_INS = [
 
 const games = new Map();
 const algorithms = new Map();
+const tournaments = new Map();
 const runtimes = new Map();
+const tournamentWorkers = new Set();
 let nextGameNo = 1;
 let historyWriteQueue = Promise.resolve();
+let tournamentWriteQueue = Promise.resolve();
 let algorithmWriteQueue = Promise.resolve();
 let builtInPromise = null;
 let compilerPromise = null;
@@ -121,6 +125,19 @@ function persistAlgorithms() {
   return algorithmWriteQueue;
 }
 
+function tournamentSnapshot() {
+  return {
+    schema: 'gomoku-arena-tournaments-v1',
+    tournaments: Array.from(tournaments.values())
+  };
+}
+
+function persistTournaments() {
+  const snapshot = tournamentSnapshot();
+  tournamentWriteQueue = tournamentWriteQueue.catch(() => {}).then(() => atomicWrite(TOURNAMENTS_FILE, snapshot));
+  return tournamentWriteQueue;
+}
+
 async function loadState() {
   await Promise.all([
     fsp.mkdir(DATA_DIR, { recursive: true }),
@@ -186,6 +203,42 @@ async function loadState() {
     if (error.code !== 'ENOENT') throw error;
   }
   if (changed) await persistHistory();
+
+  let tournamentsChanged = false;
+  try {
+    const saved = JSON.parse(await fsp.readFile(TOURNAMENTS_FILE, 'utf8'));
+    const list = Array.isArray(saved) ? saved : saved.tournaments;
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (!isObject(item) || typeof item.id !== 'string') continue;
+        item.status = ['running', 'paused', 'finished'].includes(item.status) ? item.status : 'paused';
+        if (item.status === 'running') {
+          item.status = 'paused';
+          tournamentsChanged = true;
+        }
+        item.participants = Array.isArray(item.participants) ? item.participants.filter(isObject) : [];
+        item.matches = Array.isArray(item.matches) ? item.matches.filter(isObject) : [];
+        for (const match of item.matches) {
+          if (match.status === 'running') {
+            match.status = 'pending';
+            match.games = [];
+            match.gameResults = [];
+            match.winsA = 0;
+            match.winsB = 0;
+            match.progress = 0;
+            match.startedAt = null;
+            match.result = null;
+            tournamentsChanged = true;
+          }
+        }
+        item.gamesPerPair = [2, 4, 6, 8, 10].includes(item.gamesPerPair) ? item.gamesPerPair : 2;
+        tournaments.set(item.id, item);
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (tournamentsChanged) await persistTournaments();
 }
 
 function algorithmSourcePath(algorithm) {
@@ -434,8 +487,331 @@ async function resolveAlgorithm(id) {
   return algorithm;
 }
 
-async function resolvePlayer(input, color) {
-  if (!isObject(input) || !['human', 'algorithm'].includes(input.type)) {
+function tournamentParticipant(tournament, id) {
+  return tournament.participants.find(item => item.id === id) || null;
+}
+
+function tournamentMatchName(tournament, match, side) {
+  const participant = tournamentParticipant(tournament, side === 'a' ? match.a : match.b);
+  return participant ? participant.name : '未知算法';
+}
+
+function tournamentStandings(tournament) {
+  const rows = tournament.participants.map(participant => {
+    let wins = 0, losses = 0, draws = 0, gameWins = 0, gameLosses = 0;
+    let latest = null;
+    for (const match of tournament.matches) {
+      if (match.status !== 'done') continue;
+      const side = match.a === participant.id ? 'a' : match.b === participant.id ? 'b' : null;
+      if (!side) continue;
+      if (match.result === 'draw') draws += 1;
+      else if (match.result === side) wins += 1;
+      else losses += 1;
+      gameWins += side === 'a' ? match.winsA : match.winsB;
+      gameLosses += side === 'a' ? match.winsB : match.winsA;
+      if (!latest || String(match.finishedAt || '') > String(latest.finishedAt || '')) latest = match;
+    }
+    return {
+      id: participant.id,
+      name: participant.name,
+      algorithmId: participant.algorithmId,
+      addedAt: participant.addedAt,
+      wins,
+      losses,
+      draws,
+      played: wins + losses + draws,
+      points: wins * 3 + draws,
+      gameWins,
+      gameLosses,
+      lastGameId: latest && latest.games.length ? latest.games[latest.games.length - 1] : null
+    };
+  });
+  rows.sort((a, b) =>
+    b.points - a.points
+    || b.wins - a.wins
+    || (b.gameWins - b.gameLosses) - (a.gameWins - a.gameLosses)
+    || a.name.localeCompare(b.name, 'zh-Hans-CN'));
+  let rank = 0;
+  let previousKey = null;
+  rows.forEach((row, index) => {
+    const key = `${row.points}|${row.wins}|${row.gameWins - row.gameLosses}`;
+    if (key !== previousKey) {
+      rank = index + 1;
+      previousKey = key;
+    }
+    row.rank = rank;
+  });
+  return rows;
+}
+
+function publicTournament(tournament) {
+  return {
+    id: tournament.id,
+    name: tournament.name,
+    status: tournament.status,
+    gamesPerPair: tournament.gamesPerPair,
+    createdAt: tournament.createdAt,
+    updatedAt: tournament.updatedAt,
+    participants: tournament.participants.map(item => ({ ...item })),
+    standings: tournamentStandings(tournament),
+    progress: {
+      matches: tournament.matches.length,
+      done: tournament.matches.filter(match => match.status === 'done').length,
+      pending: tournament.matches.filter(match => match.status === 'pending').length,
+      running: tournament.matches.filter(match => match.status === 'running').length,
+      error: tournament.matches.filter(match => match.status === 'error').length
+    },
+    currentMatch: (() => {
+      const running = tournament.matches.find(match => match.status === 'running');
+      if (!running) return null;
+      return {
+        id: running.id,
+        a: tournamentMatchName(tournament, running, 'a'),
+        b: tournamentMatchName(tournament, running, 'b'),
+        games: running.games.length,
+        winsA: running.winsA,
+        winsB: running.winsB
+      };
+    })(),
+    matches: tournament.matches.map(match => ({
+      id: match.id,
+      a: match.a,
+      b: match.b,
+      aName: tournamentMatchName(tournament, match, 'a'),
+      bName: tournamentMatchName(tournament, match, 'b'),
+      status: match.status,
+      result: match.result,
+      winsA: match.winsA,
+      winsB: match.winsB,
+      progress: Number(match.progress) || 0,
+      games: [...match.games],
+      gameResults: Array.isArray(match.gameResults) ? match.gameResults.map(item => ({ ...item })) : [],
+      error: match.error || null,
+      startedAt: match.startedAt || null,
+      finishedAt: match.finishedAt || null
+    }))
+  };
+}
+
+function tournamentSummary(tournament) {
+  const standings = tournamentStandings(tournament);
+  const done = tournament.matches.filter(match => match.status === 'done').length;
+  return {
+    id: tournament.id,
+    name: tournament.name,
+    status: tournament.status,
+    participantCount: tournament.participants.length,
+    gamesPerPair: tournament.gamesPerPair,
+    leader: done > 0 && standings[0] ? { name: standings[0].name, points: standings[0].points } : null,
+    progress: {
+      matches: tournament.matches.length,
+      done
+    },
+    createdAt: tournament.createdAt,
+    updatedAt: tournament.updatedAt
+  };
+}
+
+function getTournament(id) {
+  const tournament = tournaments.get(id);
+  if (!tournament) throw new HttpError(404, 'TOURNAMENT_NOT_FOUND', `未找到排位赛 ${id}。`);
+  return tournament;
+}
+
+function createTournamentPairings(tournament, participant) {
+  for (const other of tournament.participants) {
+    if (other.id === participant.id) continue;
+    const exists = tournament.matches.some(match =>
+      (match.a === participant.id && match.b === other.id)
+      || (match.a === other.id && match.b === participant.id));
+    if (exists) continue;
+    tournament.matches.push({
+      id: `match-${crypto.randomUUID()}`,
+      a: participant.id,
+      b: other.id,
+      status: 'pending',
+      games: [],
+      winsA: 0,
+      winsB: 0,
+      result: null,
+      error: null,
+      createdAt: now(),
+      startedAt: null,
+      finishedAt: null
+    });
+  }
+}
+
+async function createTournament(body) {
+  if (!isObject(body)) throw new HttpError(400, 'INVALID_BODY', '请求体必须是 JSON 对象。');
+  const name = String(body.name || '').trim().slice(0, 120);
+  if (!name) throw new HttpError(400, 'INVALID_NAME', '赛事名称不能为空。');
+  const gamesPerPair = [2, 4, 6, 8, 10].includes(body.gamesPerPair) ? body.gamesPerPair : 2;
+  const ids = Array.isArray(body.algorithmIds)
+    ? [...new Set(body.algorithmIds.filter(id => typeof id === 'string' && id))]
+    : [];
+  if (ids.length < 2) throw new HttpError(400, 'NOT_ENOUGH_ALGORITHMS', '排位赛至少需要两个算法。');
+  const participants = [];
+  for (const id of ids) {
+    const algorithm = await resolveAlgorithm(id);
+    if (participants.some(item => item.name.toLowerCase() === algorithm.name.toLowerCase())) {
+      throw new HttpError(409, 'DUPLICATE_PARTICIPANT_NAME', `算法名称“${algorithm.name}”重复，请先重命名或只选择其中一个。`);
+    }
+    participants.push({
+      id: `p-${crypto.randomUUID()}`,
+      name: algorithm.name,
+      algorithmId: algorithm.id,
+      addedAt: now()
+    });
+  }
+  const tournament = {
+    id: `tour-${crypto.randomUUID()}`,
+    name,
+    status: 'running',
+    gamesPerPair,
+    createdAt: now(),
+    updatedAt: now(),
+    participants,
+    matches: []
+  };
+  for (const participant of tournament.participants) createTournamentPairings(tournament, participant);
+  tournaments.set(tournament.id, tournament);
+  await persistTournaments();
+  ensureTournamentWorker(tournament);
+  return publicTournament(tournament);
+}
+
+async function addTournamentParticipant(tournament, body) {
+  const algorithmId = String(isObject(body) ? body.algorithmId || '' : '').trim();
+  if (!algorithmId) throw new HttpError(400, 'ALGORITHM_REQUIRED', '请选择要加入排位赛的算法。');
+  if (tournament.participants.some(item => item.algorithmId === algorithmId)) {
+    throw new HttpError(409, 'ALREADY_PARTICIPANT', '该算法已在本赛事中。');
+  }
+  const algorithm = await resolveAlgorithm(algorithmId);
+  if (tournament.participants.some(item => item.name.toLowerCase() === algorithm.name.toLowerCase())) {
+    throw new HttpError(409, 'DUPLICATE_PARTICIPANT_NAME', `已有同名算法“${algorithm.name}”参赛，请先在上传时为算法命名以区分。`);
+  }
+  const participant = {
+    id: `p-${crypto.randomUUID()}`,
+    name: algorithm.name,
+    algorithmId: algorithm.id,
+    addedAt: now()
+  };
+  tournament.participants.push(participant);
+  createTournamentPairings(tournament, participant);
+  tournament.updatedAt = now();
+  if (tournament.status === 'finished') tournament.status = 'running';
+  await persistTournaments();
+  ensureTournamentWorker(tournament);
+  return publicTournament(tournament);
+}
+
+function ensureTournamentWorker(tournament) {
+  if (tournament.status !== 'running') return;
+  if (tournamentWorkers.has(tournament.id)) return;
+  tournamentWorkers.add(tournament.id);
+  (async () => {
+    try {
+      while (true) {
+        const current = tournaments.get(tournament.id);
+        if (!current || current.status !== 'running') break;
+        const match = current.matches.find(item => item.status === 'pending');
+        if (!match) {
+          current.status = 'finished';
+          current.updatedAt = now();
+          await persistTournaments();
+          break;
+        }
+        try {
+          await runTournamentMatch(current, match);
+        } catch (error) {
+          match.status = 'error';
+          match.error = { message: error.message || String(error), at: now() };
+          match.finishedAt = now();
+          current.updatedAt = now();
+          await persistTournaments();
+        }
+      }
+    } finally {
+      tournamentWorkers.delete(tournament.id);
+    }
+  })().catch(() => {});
+}
+
+async function runTournamentMatch(tournament, match) {
+  const a = tournamentParticipant(tournament, match.a);
+  const b = tournamentParticipant(tournament, match.b);
+  if (!a || !b) {
+    match.status = 'error';
+    match.error = { message: '参赛算法记录缺失。', at: now() };
+    return;
+  }
+  if (tournament.status !== 'running') return;
+  match.status = 'running';
+  match.startedAt = match.startedAt || now();
+  match.games = Array.isArray(match.games) ? match.games : [];
+  match.gameResults = Array.isArray(match.gameResults) ? match.gameResults : [];
+  match.winsA = Number(match.winsA) || 0;
+  match.winsB = Number(match.winsB) || 0;
+  match.progress = Number(match.progress) || 0;
+  tournament.updatedAt = now();
+  await persistTournaments();
+
+  for (let index = match.progress; index < tournament.gamesPerPair; index += 1) {
+    if (tournament.status !== 'running') {
+      match.status = 'pending';
+      match.startedAt = null;
+      tournament.updatedAt = now();
+      await persistTournaments();
+      return;
+    }
+    const aIsBlack = index % 2 === 0;
+    const blackId = aIsBlack ? a.algorithmId : b.algorithmId;
+    const whiteId = aIsBlack ? b.algorithmId : a.algorithmId;
+    const game = await createGame({
+      mode: 'ai',
+      title: `${tournament.name} · ${a.name} vs ${b.name} · 第 ${index + 1}/${tournament.gamesPerPair} 局`,
+      black: { type: 'algorithm', algorithmId: blackId },
+      white: { type: 'algorithm', algorithmId: whiteId }
+    });
+    game.tournament = { id: tournament.id, name: tournament.name, matchId: match.id, round: index + 1 };
+    await persistHistory();
+    match.games.push(game.id);
+    match.progress = index + 1;
+    tournament.updatedAt = now();
+    await persistTournaments();
+
+    let guard = 0;
+    while (game.status === 'playing' && guard < BOARD_SIZE * BOARD_SIZE * 2) {
+      await algorithmTurn(game);
+      guard += 1;
+    }
+    if (game.winner === 1 || game.winner === 2) {
+      const winnerIsA = (game.winner === 1) === aIsBlack;
+      if (winnerIsA) match.winsA += 1; else match.winsB += 1;
+    }
+    match.gameResults.push({
+      id: game.id,
+      winner: game.winner,
+      aIsBlack,
+      winnerIsA: game.winner ? (game.winner === 1) === aIsBlack : null,
+      moves: game.moves.length,
+      reason: game.resultReason || null,
+      status: game.status
+    });
+    runtimes.delete(game.id);
+    await persistTournaments();
+    await new Promise(resolve => setTimeout(resolve, 120));
+  }
+
+  match.result = match.winsA > match.winsB ? 'a' : match.winsB > match.winsA ? 'b' : 'draw';
+  match.status = 'done';
+  match.finishedAt = now();
+  tournament.updatedAt = now();
+  await persistTournaments();
+}
+
+async function resolvePlayer(input, color) {  if (!isObject(input) || !['human', 'algorithm'].includes(input.type)) {
     throw new HttpError(400, 'INVALID_PLAYER', `${colorKey(color)}.type 必须是 human 或 algorithm。`);
   }
   if (input.type === 'human') {
@@ -1665,10 +2041,69 @@ async function handleApi(req, res, url) {
     sendJson(res, 201, result);
     return;
   }
+  if (req.method === 'GET' && pathname === '/api/tournaments') {
+    sendJson(res, 200, {
+      tournaments: Array.from(tournaments.values())
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+        .map(tournamentSummary)
+    });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/tournaments') {
+    sendJson(res, 201, { tournament: await createTournament(await readJson(req)) });
+    return;
+  }
+  const tournamentMatch = /^\/api\/tournaments\/([^/]+)$/.exec(pathname);
+  if (tournamentMatch && req.method === 'GET') {
+    sendJson(res, 200, { tournament: publicTournament(getTournament(decodeURIComponent(tournamentMatch[1]))) });
+    return;
+  }
+  if (tournamentMatch && req.method === 'DELETE') {
+    const id = decodeURIComponent(tournamentMatch[1]);
+    const tournament = getTournament(id);
+    tournament.status = 'paused';
+    tournaments.delete(id);
+    await persistTournaments();
+    sendJson(res, 200, { ok: true, id });
+    return;
+  }
+  const participantMatch = /^\/api\/tournaments\/([^/]+)\/participants$/.exec(pathname);
+  if (participantMatch && req.method === 'POST') {
+    const tournament = getTournament(decodeURIComponent(participantMatch[1]));
+    sendJson(res, 201, { tournament: await addTournamentParticipant(tournament, await readJson(req)) });
+    return;
+  }
+  const tournamentStatusMatch = /^\/api\/tournaments\/([^/]+)\/(pause|resume)$/.exec(pathname);
+  if (tournamentStatusMatch && req.method === 'POST') {
+    const tournament = getTournament(decodeURIComponent(tournamentStatusMatch[1]));
+    const action = tournamentStatusMatch[2];
+    tournament.status = action === 'pause' ? 'paused' : 'running';
+    tournament.updatedAt = now();
+    await persistTournaments();
+    if (action === 'resume') ensureTournamentWorker(tournament);
+    sendJson(res, 200, { tournament: publicTournament(tournament) });
+    return;
+  }
   const algorithmMatch = /^\/api\/algorithms\/([^/]+)$/.exec(pathname);
   if (algorithmMatch && req.method === 'DELETE') {
     const id = decodeURIComponent(algorithmMatch[1]);
     sendJson(res, 200, { ok: true, id: await deleteAlgorithm(id) });
+    return;
+  }
+  const sourceMatch = /^\/api\/algorithms\/([^/]+)\/source$/.exec(pathname);
+  if (sourceMatch && req.method === 'GET') {
+    const algorithm = algorithms.get(decodeURIComponent(sourceMatch[1]));
+    if (!algorithm) throw new HttpError(404, 'ALGORITHM_NOT_FOUND', '未找到该算法。');
+    const file = algorithmSourcePath(algorithm);
+    const content = await fsp.readFile(file);
+    const downloadName = `${algorithm.name}-${algorithm.filename}`.replace(/[\\/:*?"<>|]/g, '_');
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Length': content.length,
+      'Content-Disposition': `attachment; filename="algorithm-${algorithm.id}.cpp"; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
+      'Cache-Control': 'no-store'
+    });
+    res.end(content);
     return;
   }
   if (req.method === 'GET' && pathname === '/api/history') {

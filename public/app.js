@@ -19,8 +19,10 @@ const state = {
   setupAlgo: { 1: 'builtin-dssbrain', 2: 'builtin-dssbrain' },
   branchMode: 'human', branchHumanColor: 1, branchCursor: 0,
   branchAlgo: { 1: 'builtin-dssbrain', 2: 'builtin-dssbrain' },
-  busy: false, auto: false, replayPlaying: false, uploadSlot: null, logFilename: 'pasted-log.txt',
-  autoTimer: null, replayTimer: null, hover: null, boardSize: 0
+  busy: false, auto: false, replayPlaying: false, uploadSlot: null, pendingUpload: null, logFilename: 'pasted-log.txt',
+  autoTimer: null, replayTimer: null, hover: null, boardSize: 0,
+  tournaments: [], tournament: null, tournamentTimer: null,
+  tournamentDraft: { name: '', gamesPerPair: 2, selected: [] }, reopenTournamentAfterCompile: false
 };
 
 const canvas = $('#gomoku-board');
@@ -113,12 +115,17 @@ function setBusy(value) {
   renderSetup();
 }
 
+const VIEWS = ['arena', 'algorithms', 'tournaments', 'history', 'rules'];
+
 function switchView(view) {
   state.view = view;
   $$('.app-view').forEach(node => node.classList.toggle('active', node.id === `view-${view}`));
   $$('.nav-tab').forEach(node => node.classList.toggle('active', node.dataset.view === view));
+  if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
   if (view === 'history') loadHistory();
   if (view === 'algorithms') renderAlgorithms();
+  if (view === 'tournaments') openTournamentView();
+  else stopTournamentPolling();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -626,25 +633,49 @@ async function importLog() {
   finally { button.disabled = false; button.textContent = '导入并复盘'; }
 }
 
-async function uploadCpp(file) {
+async function uploadCpp(file, name) {
   if (!file) return;
   if (file.size > 1024 * 1024) { toast('C++ 源文件不能超过 1 MiB。', 'error'); return; }
   const slot = state.uploadSlot;
-  toast(`正在编译 ${file.name}，请稍候…`);
+  const algorithmName = String(name || '').trim() || file.name.replace(/\.(cpp|cc|cxx)$/i, '');
+  toast(`正在编译 ${algorithmName}，请稍候…`);
+  const confirmButton = $('#confirm-algorithm-upload');
+  if (confirmButton) { confirmButton.disabled = true; confirmButton.innerHTML = '<span class="loading-spinner"></span>正在编译'; }
+  closeModal();
   try {
     const source = await file.text();
-    const result = await api('/api/algorithms', { method: 'POST', body: JSON.stringify({ name: file.name.replace(/\.(cpp|cc|cxx)$/i, ''), filename: file.name, source }) });
+    const result = await api('/api/algorithms', { method: 'POST', body: JSON.stringify({ name: algorithmName, filename: file.name, source }) });
     await loadAlgorithms();
     const color = slot?.endsWith('-1') ? 1 : slot?.endsWith('-2') ? 2 : null;
     if (slot?.startsWith('setup') && color) state.setupAlgo[color] = result.algorithm.id;
     if (slot?.startsWith('branch') && color) state.branchAlgo[color] = result.algorithm.id;
+    if (slot === 'tournament') {
+      if (!state.tournamentDraft.selected.includes(result.algorithm.id)) state.tournamentDraft.selected.push(result.algorithm.id);
+      state.reopenTournamentAfterCompile = true;
+      renderTournamentPicker();
+    }
+    if (slot === 'tournament-add' && state.tournament) await addTournamentParticipant(result.algorithm.id);
     renderSetup(); renderBranch(); renderAlgorithms();
-    $('#compile-result').innerHTML = `<div class="compile-success">${icon('check')} ${escapeHtml(file.name)} 编译成功，已加入算法库。</div><pre class="compile-log">${escapeHtml(result.compileLog || 'Compilation successful.')}</pre>`;
+    $('#compile-result').innerHTML = `<div class="compile-success">${icon('check')} <strong>${escapeHtml(result.algorithm.name)}</strong> 编译成功，已加入算法库。</div><pre class="compile-log">${escapeHtml(result.compileLog || 'Compilation successful.')}</pre>`;
     openModal('compile-modal');
   } catch (error) {
     $('#compile-result').innerHTML = `<div class="compile-error">${escapeHtml(error.message)}</div><pre class="compile-log">${escapeHtml(error.data?.compileLog || '未获得编译器输出。')}</pre>`;
     openModal('compile-modal');
+  } finally {
+    state.pendingUpload = null;
+    if (confirmButton) { confirmButton.disabled = false; confirmButton.innerHTML = `${icon('upload')}编译并加入算法库`; }
   }
+}
+
+function prepareAlgorithmUpload(file) {
+  if (!file) return;
+  if (file.size > 1024 * 1024) { toast('C++ 源文件不能超过 1 MiB。', 'error'); return; }
+  state.pendingUpload = { file };
+  const fallback = file.name.replace(/\.(cpp|cc|cxx)$/i, '');
+  $('#algorithm-file-info').innerHTML = `<span class="file-chip">${icon('file')}${escapeHtml(file.name)}</span><small>${formatBytes(file.size)} · 编译使用 g++ -O2 -std=c++17</small>`;
+  $('#algorithm-name').value = fallback;
+  openModal('algorithm-name-modal');
+  setTimeout(() => { $('#algorithm-name').focus(); $('#algorithm-name').select(); }, 60);
 }
 
 async function loadAlgorithms() {
@@ -656,6 +687,8 @@ async function loadAlgorithms() {
   if (!algorithms.some(a => a.id === state.branchAlgo[1])) state.branchAlgo[1] = algorithms[0]?.id || '';
   if (!algorithms.some(a => a.id === state.branchAlgo[2])) state.branchAlgo[2] = algorithms[0]?.id || '';
   renderSetup(); renderAlgorithms();
+  if (!$('#tournament-modal').classList.contains('hidden')) renderTournamentPicker();
+  if (state.view === 'tournaments' && state.tournament) renderTournamentDetail();
 }
 
 async function deleteAlgorithm(id) {
@@ -680,7 +713,7 @@ function renderAlgorithms() {
     <div class="algorithm-card-top"><span class="algorithm-icon">${icon('code')}</span><span class="version-tag">${item.builtIn ? '内置测试版' : '本地导入'}</span></div>
     <h3>${escapeHtml(item.name)}</h3><div class="algorithm-filename">${escapeHtml(item.filename)}</div>
     <div class="algorithm-meta"><div><small>源码大小</small><strong>${formatBytes(item.size)}</strong></div><div><small>SHA-256</small><strong>${escapeHtml(item.hash.slice(0, 12))}</strong></div><div><small>导入日期</small><strong>${formatDate(item.createdAt, false)}</strong></div></div>
-    <div class="algorithm-card-actions"><button class="button button-outline button-small" data-test-algo="${escapeHtml(item.id)}">${icon('play')}人机测试</button><button class="button button-ghost button-small" data-match-algo="${escapeHtml(item.id)}">参与算法对局</button><button class="icon-button algorithm-delete" data-delete-algo="${escapeHtml(item.id)}" ${item.builtIn ? 'disabled title="内置算法不可删除"' : 'title="删除此算法"'} aria-label="删除算法 ${escapeHtml(item.name)}">${icon('trash')}</button></div>
+    <div class="algorithm-card-actions"><button class="button button-outline button-small" data-test-algo="${escapeHtml(item.id)}">${icon('play')}人机测试</button><button class="button button-ghost button-small" data-match-algo="${escapeHtml(item.id)}">参与算法对局</button><button class="icon-button algorithm-download" data-source-algo="${escapeHtml(item.id)}" title="下载源码 ${escapeHtml(item.filename)}" aria-label="下载 ${escapeHtml(item.name)} 源码">${icon('download')}</button><button class="icon-button algorithm-delete" data-delete-algo="${escapeHtml(item.id)}" ${item.builtIn ? 'disabled title="内置算法不可删除"' : 'title="删除此算法"'} aria-label="删除算法 ${escapeHtml(item.name)}">${icon('trash')}</button></div>
   </article>`).join('') : '<div class="empty-history"><h3>正在准备内置算法</h3><p>首次启动需要编译 DSsBrain C++ 源码。</p></div>';
 }
 
@@ -895,7 +928,7 @@ function renderHistory() {
   $('#delete-count').textContent = filtered.length;
   $('#delete-count').hidden = !filtered.length;
   $('#history-list').innerHTML = filtered.length ? `<div class="history-header"><span>对局</span><span>双方</span><span>结果</span><span>手数</span><span>更新时间</span><span></span></div>${filtered.map(game => `<div class="history-row">
-    <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${escapeHtml(game.gameNo || `#${game.id.slice(0, 6)}`)} · ${MODE_LABEL[game.mode] || '对局'} · ${escapeHtml(game.id.slice(0, 8))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
+    <div class="history-title"><strong>${escapeHtml(game.title)}</strong><small>${escapeHtml(game.gameNo || `#${game.id.slice(0, 6)}`)} · ${MODE_LABEL[game.mode] || '对局'}${game.tournament ? ' · 排位赛' : ''} · ${escapeHtml(game.id.slice(0, 8))}${game.parentId ? ` · 第 ${game.branchFrom} 手分支` : ''}</small></div>
     <div class="history-players"><span>黑 · ${escapeHtml(game.black.name)}</span><span>白 · ${escapeHtml(game.white.name)}</span></div>
     ${resultLabel(game)}<span>${game.moves.length} 手</span><span class="history-date">${formatDate(game.updatedAt)}</span>
     <div class="history-actions"><button class="button button-outline button-small" data-replay-id="${game.id}">${icon('history')}复盘</button><button class="button button-ghost button-small" data-endgame-id="${game.id}">${icon('branch')}残局</button><button class="icon-button history-delete" data-delete-id="${game.id}" title="删除此历史对局" aria-label="删除对局 ${escapeHtml(game.title)}">${icon('trash')}</button></div>
@@ -918,6 +951,256 @@ function renderOpeningDemo() {
   }).join('');
 }
 
+const TOURNAMENT_STATUS = { running: '进行中', paused: '已暂停', finished: '已结束' };
+const MATCH_STATUS = { pending: '待赛', running: '进行中', done: '已结束', error: '异常中断' };
+
+function tournamentPercent(progress) {
+  const total = progress?.matches || 0;
+  if (!total) return 0;
+  return Math.min(100, Math.round(((progress.done || 0) + (progress.error || 0)) / total * 100));
+}
+
+async function openTournamentView() {
+  try {
+    await loadTournaments();
+    if (state.tournament && state.tournaments.some(item => item.id === state.tournament.id)) {
+      await openTournament(state.tournament.id);
+    } else if (state.tournaments.length) {
+      await openTournament(state.tournaments[0].id);
+    } else {
+      state.tournament = null;
+      renderTournamentDetail();
+    }
+  } catch (error) {
+    toast(error.message, 'error', 6000);
+    renderTournamentDetail();
+  }
+  startTournamentPolling();
+}
+
+async function loadTournaments(render = true) {
+  const { tournaments } = await api('/api/tournaments');
+  state.tournaments = tournaments;
+  $('#tournament-count').textContent = tournaments.length;
+  if (render) renderTournamentList();
+}
+
+async function openTournament(id, render = true) {
+  const { tournament } = await api(`/api/tournaments/${encodeURIComponent(id)}`);
+  state.tournament = tournament;
+  if (render) {
+    renderTournamentList();
+    renderTournamentDetail();
+  }
+}
+
+function startTournamentPolling() {
+  stopTournamentPolling();
+  state.tournamentTimer = setInterval(async () => {
+    if (state.view !== 'tournaments') { stopTournamentPolling(); return; }
+    try {
+      await loadTournaments(false);
+      if (!state.tournament) { renderTournamentList(); return; }
+      const previous = JSON.stringify(state.tournament);
+      const { tournament } = await api(`/api/tournaments/${encodeURIComponent(state.tournament.id)}`);
+      state.tournament = tournament;
+      if (JSON.stringify(tournament) !== previous) {
+        renderTournamentList();
+        renderTournamentDetail();
+      }
+    } catch {}
+  }, 3000);
+}
+
+function stopTournamentPolling() {
+  clearInterval(state.tournamentTimer);
+  state.tournamentTimer = null;
+}
+
+function renderTournamentList() {
+  const list = state.tournaments;
+  $('#tournament-count').textContent = list.length;
+  $('#tournament-list').innerHTML = list.length ? list.map(item => `<button class="tournament-chip ${state.tournament?.id === item.id ? 'active' : ''}" data-tournament-id="${escapeHtml(item.id)}">
+    <div class="chip-top"><strong>${escapeHtml(item.name)}</strong><span class="chip-status ${item.status}">${TOURNAMENT_STATUS[item.status] || item.status}</span></div>
+    <div class="chip-meta"><span>${item.participantCount} 个算法</span><span>${item.progress.done}/${item.progress.matches} 场</span></div>
+    <div class="chip-progress"><i style="width:${tournamentPercent(item.progress)}%"></i></div>
+    <div class="chip-foot">${item.leader ? `领先 · ${escapeHtml(item.leader.name)} ${item.leader.points} 分` : '尚无成绩'}</div>
+  </button>`).join('') : `<div class="list-empty">还没有排位赛。点击右上角“新建排位赛”开始。</div>`;
+}
+
+function renderTournamentDetail() {
+  const box = $('#tournament-detail');
+  const tournament = state.tournament;
+  if (!tournament) {
+    box.innerHTML = `<div class="panel empty-tournament"><span class="mini-board-icon">${icon('trophy')}</span><h3>还没有选中赛事</h3><p>新建一场排位赛，让多个算法两两对弈并排出名次。</p><button class="button button-primary" data-open-tournament-modal>${icon('plus')}新建排位赛</button></div>`;
+    return;
+  }
+  const keepValue = $('#tournament-add-algorithm')?.value || '';
+  const progress = tournament.progress;
+  const settled = progress.done + progress.error;
+  const available = state.algorithms.filter(item => !tournament.participants.some(p => p.algorithmId === item.id));
+  const runningMatch = (tournament.matches || []).find(match => match.status === 'running');
+  const currentBlock = runningMatch
+    ? `<div class="current-match-bar"><span class="pulse-dot"></span><div><strong>${escapeHtml(runningMatch.aName)} vs ${escapeHtml(runningMatch.bName)}</strong><small>正在进行第 ${runningMatch.progress + 1}/${tournament.gamesPerPair} 局 · 当前比分 ${runningMatch.winsA} : ${runningMatch.winsB}</small></div></div>`
+    : tournament.status === 'finished'
+      ? `<div class="current-match-bar finished"><span>${icon('check')}</span><div><strong>全部对阵已结束</strong><small>共 ${settled} 场，可在下方点击任意一局复盘</small></div></div>`
+      : '';
+  const standings = tournament.standings || [];
+  const standingsHtml = standings.length ? `<table class="standings-table">
+    <thead><tr><th>名次</th><th>算法</th><th>积分</th><th>场次</th><th>胜 / 平 / 负</th><th>局分</th><th>最近一局</th></tr></thead>
+    <tbody>${standings.map(row => {
+      const alias = algoName(row.algorithmId);
+      return `<tr class="${row.rank === 1 && row.played ? 'top-rank' : ''}">
+      <td><span class="rank-badge rank-${row.rank <= 3 ? row.rank : 'rest'}">${row.rank}</span></td>
+      <td class="standings-name"><strong>${escapeHtml(row.name)}</strong>${alias && alias !== row.name ? `<small>${escapeHtml(alias)}</small>` : ''}</td>
+      <td><strong class="points">${row.points}</strong></td>
+      <td>${row.played}</td>
+      <td><span class="record win">${row.wins}</span> / <span class="record draw">${row.draws}</span> / <span class="record loss">${row.losses}</span></td>
+      <td>${row.gameWins} : ${row.gameLosses}</td>
+      <td>${row.lastGameId ? `<button class="text-button" data-replay-id="${escapeHtml(row.lastGameId)}">复盘</button>` : '—'}</td>
+    </tr>`;
+    }).join('')}</tbody></table>` : `<div class="list-empty">还没有算法参赛。</div>`;
+  const matchesHtml = (tournament.matches || []).map(match => {
+    const games = match.gameResults || [];
+    return `<div class="match-row ${match.status}">
+      <div class="match-name"><strong>${escapeHtml(match.aName)}</strong><span>vs</span><strong>${escapeHtml(match.bName)}</strong></div>
+      <div class="match-score"><strong>${match.winsA}</strong><span>:</span><strong>${match.winsB}</strong></div>
+      <div class="match-games">${games.length ? games.map((game, index) => `<button class="game-chip ${game.winner ? (game.winnerIsA ? 'side-a' : 'side-b') : 'draw'}" data-replay-id="${escapeHtml(game.id)}" title="第 ${index + 1} 局 · ${game.aIsBlack ? `${match.aName} 执黑` : `${match.bName} 执黑`} · ${game.moves} 手">${index + 1}<em>${game.winner ? (game.winnerIsA ? 'A' : 'B') : '和'}</em></button>`).join('') : '<span class="match-empty">尚无对局</span>'}</div>
+      <span class="match-status ${match.status}">${MATCH_STATUS[match.status] || match.status}</span>
+    </div>`;
+  }).join('');
+  box.innerHTML = `<div class="panel tournament-panel">
+    <div class="tournament-head">
+      <div>
+        <p class="section-kicker">STANDINGS · 胜 3 平 1 负 0</p>
+        <h2>${escapeHtml(tournament.name)}<span class="chip-status ${tournament.status}">${TOURNAMENT_STATUS[tournament.status] || tournament.status}</span></h2>
+        <p class="tournament-meta">${tournament.participants.length} 个算法 · 每对 ${tournament.gamesPerPair} 局 · 已完成 ${settled}/${progress.matches} 场 · 创建于 ${formatDate(tournament.createdAt)}</p>
+      </div>
+      <div class="tournament-actions">
+        <button class="icon-button" id="refresh-tournament" title="立即刷新">${icon('refresh')}</button>
+        <button class="button button-outline button-small" id="toggle-tournament" ${tournament.status === 'finished' && !progress.pending ? 'disabled' : ''}>${icon(tournament.status === 'running' ? 'pause' : 'play')}${tournament.status === 'running' ? '暂停' : '继续'}</button>
+        <button class="button button-ghost button-small" id="delete-tournament">${icon('trash')}删除赛事</button>
+      </div>
+    </div>
+    ${currentBlock}
+    <div class="tournament-progress"><div class="bar"><i style="width:${tournamentPercent(progress)}%"></i></div><span>${tournamentPercent(progress)}%</span></div>
+    <div class="standings-wrap">${standingsHtml}</div>
+    <div class="tournament-add">
+      <select id="tournament-add-algorithm" class="select" aria-label="选择要加入排位赛的算法">
+        ${available.length ? available.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}${item.builtIn ? ' · 内置' : ''}</option>`).join('') : '<option value="">算法库中没有可加入的算法</option>'}
+      </select>
+      <button class="button button-outline button-small" id="tournament-add-participant" ${available.length ? '' : 'disabled'}>${icon('plus')}加入并生成对阵</button>
+      <button class="upload-inline" data-upload-slot="tournament-add">${icon('upload')}上传新算法加入</button>
+    </div>
+    <div class="match-list-head"><strong>对阵明细</strong><span>${progress.done} 场完成${progress.running ? ' · 1 场进行中' : ''} · ${progress.pending} 场待赛${progress.error ? ` · ${progress.error} 场异常` : ''}</span></div>
+    <div class="match-list">${matchesHtml || '<div class="list-empty">暂无对阵。</div>'}</div>
+  </div>`;
+  if (keepValue) {
+    const select = $('#tournament-add-algorithm');
+    if (select && [...select.options].some(option => option.value === keepValue)) select.value = keepValue;
+  }
+}
+
+function openTournamentModal() {
+  state.tournamentDraft = { name: '', gamesPerPair: 2, selected: [] };
+  $('#tournament-name').value = '';
+  $('#tournament-games').value = '2';
+  renderTournamentPicker();
+  openModal('tournament-modal');
+}
+
+function renderTournamentPicker() {
+  const selected = state.tournamentDraft.selected;
+  const picker = $('#tournament-participant-picker');
+  if (!picker) return;
+  picker.innerHTML = state.algorithms.length ? state.algorithms.map(item => `<label class="picker-item ${selected.includes(item.id) ? 'checked' : ''}">
+    <input type="checkbox" data-pick-algo="${escapeHtml(item.id)}" ${selected.includes(item.id) ? 'checked' : ''}>
+    <span class="picker-name">${escapeHtml(item.name)}</span>
+    <span class="picker-tag">${item.builtIn ? '内置' : '本地'}</span>
+  </label>`).join('') : '<div class="list-empty">算法库为空，请先上传算法。</div>';
+  $('#tournament-picker-count').textContent = `已选 ${selected.length} 个`;
+  const count = selected.length;
+  const pairs = count * (count - 1) / 2;
+  const perPair = state.tournamentDraft.gamesPerPair;
+  $('#tournament-preview').innerHTML = count >= 2
+    ? `共 <strong>${pairs}</strong> 组对阵 × 每对 <strong>${perPair}</strong> 局 = <strong>${pairs * perPair}</strong> 局对弈，创建后自动按顺序进行。`
+    : '至少选择两个算法才能开赛。';
+}
+
+async function createTournament() {
+  const selected = [...state.tournamentDraft.selected];
+  if (selected.length < 2) { toast('请至少选择两个算法。', 'error'); return; }
+  const name = ($('#tournament-name').value || '').trim().slice(0, 120) || `排位赛 ${state.tournaments.length + 1}`;
+  const gamesPerPair = Number($('#tournament-games').value) || 2;
+  const button = $('#confirm-tournament');
+  button.disabled = true;
+  button.innerHTML = '<span class="loading-spinner"></span>正在准备算法';
+  try {
+    const { tournament } = await api('/api/tournaments', {
+      method: 'POST',
+      body: JSON.stringify({ name, gamesPerPair, algorithmIds: selected })
+    });
+    closeModal();
+    state.tournament = tournament;
+    await loadTournaments();
+    renderTournamentList();
+    renderTournamentDetail();
+    startTournamentPolling();
+    toast(`排位赛“${name}”已开始，共 ${tournament.progress.matches} 组对阵。`);
+  } catch (error) {
+    toast(error.message, 'error', 7000);
+  } finally {
+    button.disabled = false;
+    button.innerHTML = `${icon('trophy')}创建并开始排位`;
+  }
+}
+
+async function addTournamentParticipant(algorithmId) {
+  const id = algorithmId || $('#tournament-add-algorithm')?.value || '';
+  if (!id) { toast('请选择要加入排位赛的算法。', 'error'); return; }
+  if (!state.tournament) return;
+  const button = $('#tournament-add-participant');
+  if (button) button.disabled = true;
+  try {
+    const { tournament } = await api(`/api/tournaments/${encodeURIComponent(state.tournament.id)}/participants`, {
+      method: 'POST',
+      body: JSON.stringify({ algorithmId: id })
+    });
+    state.tournament = tournament;
+    renderTournamentList();
+    renderTournamentDetail();
+    startTournamentPolling();
+    toast('算法已加入排位赛，新增对阵会自动排队开赛。');
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message, 'error', 7000);
+  }
+}
+
+async function toggleTournament() {
+  if (!state.tournament) return;
+  const action = state.tournament.status === 'running' ? 'pause' : 'resume';
+  try {
+    const { tournament } = await api(`/api/tournaments/${encodeURIComponent(state.tournament.id)}/${action}`, { method: 'POST', body: '{}' });
+    state.tournament = tournament;
+    renderTournamentDetail();
+    await loadTournaments();
+    toast(action === 'pause' ? '赛事已暂停，当前这一局结束后停下。' : '赛事继续，剩余对阵已重新排队。');
+  } catch (error) { toast(error.message, 'error', 6000); }
+}
+
+async function deleteTournament() {
+  if (!state.tournament) return;
+  if (!window.confirm(`确定删除排位赛“${state.tournament.name}”吗？\n积分榜与对阵记录会被移除，已经下完的对局仍保留在历史与复盘中。`)) return;
+  try {
+    await api(`/api/tournaments/${encodeURIComponent(state.tournament.id)}`, { method: 'DELETE' });
+    state.tournament = null;
+    await loadTournaments();
+    renderTournamentDetail();
+    toast('排位赛已删除。');
+  } catch (error) { toast(error.message, 'error', 6000); }
+}
+
 function bindEvents() {
   document.addEventListener('click', event => {
     const viewButton = event.target.closest('[data-view]');
@@ -933,8 +1216,27 @@ function bindEvents() {
     }
     const upload = event.target.closest('[data-upload-slot]');
     if (upload) { state.uploadSlot = upload.dataset.uploadSlot; $('#cpp-file-input').value = ''; $('#cpp-file-input').click(); return; }
+    if (event.target.closest('#open-new-tournament') || event.target.closest('[data-open-tournament-modal]')) { openTournamentModal(); return; }
+    const tournamentChip = event.target.closest('[data-tournament-id]');
+    if (tournamentChip) {
+      openTournament(tournamentChip.dataset.tournamentId)
+        .then(() => { renderTournamentList(); startTournamentPolling(); })
+        .catch(error => toast(error.message, 'error', 6000));
+      return;
+    }
+    if (event.target.closest('#confirm-tournament')) { createTournament(); return; }
+    if (event.target.closest('#toggle-tournament')) { toggleTournament(); return; }
+    if (event.target.closest('#delete-tournament')) { deleteTournament(); return; }
+    if (event.target.closest('#refresh-tournament')) { openTournamentView(); return; }
+    if (event.target.closest('#tournament-add-participant')) { addTournamentParticipant(); return; }
     if (event.target.closest('#open-import') || event.target.closest('[data-open-import]')) { openModal('import-modal'); return; }
-    if (event.target.closest('[data-close-modal]')) { closeModal(); return; }
+    if (event.target.closest('[data-close-modal]')) {
+      const reopen = state.reopenTournamentAfterCompile;
+      state.reopenTournamentAfterCompile = false;
+      closeModal();
+      if (reopen) openModal('tournament-modal');
+      return;
+    }
     if (event.target.closest('[data-log-upload]')) { $('#log-file-input').value = ''; $('#log-file-input').click(); return; }
     const insightTab = event.target.closest('[data-insight-tab]');
     if (insightTab) { state.insightTab = insightTab.dataset.insightTab; renderInsight(); return; }
@@ -946,6 +1248,16 @@ function bindEvents() {
     if (deleteButton) { deleteHistoryGame(deleteButton.dataset.deleteId); return; }
     const deleteAlgorithmButton = event.target.closest('[data-delete-algo]');
     if (deleteAlgorithmButton && !deleteAlgorithmButton.disabled) { deleteAlgorithm(deleteAlgorithmButton.dataset.deleteAlgo); return; }
+    const sourceButton = event.target.closest('[data-source-algo]');
+    if (sourceButton && !sourceButton.disabled) {
+      const link = document.createElement('a');
+      link.href = `/api/algorithms/${encodeURIComponent(sourceButton.dataset.sourceAlgo)}/source`;
+      link.download = '';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      return;
+    }
     if (event.target.closest('#export-algorithm-games')) { exportFilteredHistory(); return; }
     if (event.target.closest('#delete-filtered-games')) { deleteFilteredHistory(); return; }
     const replay = event.target.closest('[data-replay-id]');
@@ -965,6 +1277,21 @@ function bindEvents() {
     }
   });
   document.addEventListener('change', event => {
+    const pick = event.target.closest('[data-pick-algo]');
+    if (pick) {
+      const id = pick.dataset.pickAlgo;
+      const selected = state.tournamentDraft.selected;
+      const index = selected.indexOf(id);
+      if (pick.checked && index < 0) selected.push(id);
+      if (!pick.checked && index >= 0) selected.splice(index, 1);
+      renderTournamentPicker();
+      return;
+    }
+    if (event.target.id === 'tournament-games') {
+      state.tournamentDraft.gamesPerPair = Number(event.target.value);
+      renderTournamentPicker();
+      return;
+    }
     const select = event.target.closest('[data-algo-select]');
     if (select) {
       const target = select.dataset.context === 'setup' ? state.setupAlgo : state.branchAlgo;
@@ -980,7 +1307,20 @@ function bindEvents() {
     if (event.target.closest('#reset-setup')) { stopAuto(); state.setupMode = 'human'; state.setupHumanColor = 1; state.setupAlgo = { 1: state.algorithms[0]?.id || '', 2: state.algorithms[0]?.id || '' }; renderSetup(); }
     if (event.target.closest('#resign-game')) resignHuman();
   });
-  $('#cpp-file-input').addEventListener('change', event => uploadCpp(event.target.files[0]));
+  $('#cpp-file-input').addEventListener('change', event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    prepareAlgorithmUpload(file);
+  });
+  $('#confirm-algorithm-upload').addEventListener('click', () => {
+    if (!state.pendingUpload) { toast('请选择 C++ 源文件。', 'error'); return; }
+    const name = $('#algorithm-name').value.trim();
+    if (!name) { toast('请为算法填写名称。', 'error'); $('#algorithm-name').focus(); return; }
+    uploadCpp(state.pendingUpload.file, name);
+  });
+  $('#algorithm-name').addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); $('#confirm-algorithm-upload').click(); }
+  });
   $('#log-file-input').addEventListener('change', async event => {
     const file = event.target.files[0]; if (!file) return;
     state.logFilename = file.name;
@@ -1040,6 +1380,8 @@ async function resignHuman() {
 
 async function init() {
   bindEvents(); renderOpeningDemo(); renderAll(); renderHistory();
+  const initialView = location.hash.replace('#', '');
+  if (VIEWS.includes(initialView) && initialView !== 'arena') switchView(initialView);
   try {
     const health = await api('/api/health');
     $('#compiler-status').textContent = health.compiler ? health.compiler.split('(')[0].trim() : '未检测到 g++';
