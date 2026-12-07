@@ -2080,7 +2080,7 @@ async function serveStatic(req, res, pathname) {
 async function handleApi(req, res, url) {
   const pathname = url.pathname;
   if (req.method === 'GET' && pathname === '/api/health') {
-    sendJson(res, 200, { ok: true, service: 'gomoku-arena', compiler: await getCompilerVersion(), node: process.version });
+    sendJson(res, 200, { ok: true, service: 'gomoku-arena', root: ROOT, compiler: await getCompilerVersion(), node: process.version });
     return;
   }
   if (req.method === 'GET' && pathname === '/api/algorithms') {
