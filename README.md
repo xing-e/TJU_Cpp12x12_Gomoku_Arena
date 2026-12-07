@@ -3,7 +3,7 @@
   <h1>Tongji C++ 12×12 五子棋算法对战台</h1>
   <p>面向 C++ 五子棋课程作业的可视化实验平台：真实编译、实时对局、算法排位赛、逐手复盘、残局分支。</p>
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-1.3.2-24594a?style=flat-square" />
+    <img alt="Version" src="https://img.shields.io/badge/version-1.3.3-24594a?style=flat-square" />
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-24594a?style=flat-square" />
     <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-24594a?style=flat-square" />
     <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-17-c6a96b?style=flat-square" />
@@ -37,6 +37,7 @@
 - **完整复盘**：逐手棋盘、耗时、累计时间、算法 DEBUG 事件。
 - **可读归档**：历史页可按关键词、模式、结果与参与算法叠加筛选；“导出下列对局”生成缩进排版的 JSON，含对局编号、黑白方算法名称与逐手 `BLACK/WHITE r c` 记录，可直接回导。
 - **按筛选清理**：“删除下列对局”可批量删除当前列表命中的记录，删除前自动在 `data/backups/` 生成完整备份。
+- **算法学习页**：六节 C++ 教学，从棋盘表示、评估函数、α-β 剪枝、Zobrist 置换表，到接入本平台的协议细节；代码可一键复制。
 - **算法库管理**：导入时可为算法命名；每个算法都能一键下载源码副本；本地导入的算法可删除，内置 DSsBrain 受保护。
 - **从任意手分支**：保留原局，替换算法或改为人机，再开一局。
 - **本地持久化**：对局自动保存并分配编号（`G0001` 起），可导出可读 JSON、导入日志、删除记录。
@@ -168,6 +169,23 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 
 分支会在新算法进程中重放历史。由于协议没有“强制写入己方历史着法”的命令，算法必须能重现自己过去的选点；不一致会返回 `SYNC_MISMATCH`，不会在不一致的棋盘上继续。
 
+### 算法学习
+
+导航最右侧的 **算法学习** 是一组可直接照着写代码的短课，面向“知道规则但没写过博弈搜索”的场景：
+
+| 节 | 内容 | 关键产物 |
+|---|---|---|
+| 01 | 棋盘表示与候选点 | `int8_t cell[12][12]`、胜负判定、半径 2 候选点 |
+| 02 | 评估函数与棋型打分 | 五连/活四/冲四/活三打分表，逐线扫描 + 攻防权重 |
+| 03 | Minimax 与 α-β 剪枝 | `alphaBeta()`、`orderMoves()`、剪枝示意图、迭代加深 |
+| 04 | Zobrist 哈希与置换表 | 增量哈希、EXACT/LOWER/UPPER 条目、查表规则 |
+| 05 | 把算法接进对战台 | `START / PLACE / TURN / END` 主循环、flush 与超时兜底 |
+| 06 | 用排位赛调算法 | 对照实验设计、复盘定位崩盘手、常见调参误区 |
+
+- 每节都有可直接复制的 C++ 片段（右上角“复制”），以及“想一想”小节帮助自查理解。
+- 顶部搜索框可按关键词过滤课程（如 `剪枝`、`评估`、`协议`）。
+- 支持深链：`#learn&lesson=alphabeta` 可直接打开某一节。
+
 ### 数据位置
 
 | 路径 | 内容 | 是否提交到 Git |
@@ -290,7 +308,7 @@ curl -X POST "http://127.0.0.1:4173/api/tournaments" \
 ├─ GomokuArena.exe           # Windows 一键启动器（含图标与版本信息）
 ├─ 启动对战台.bat             # 免 exe 的启动方式（双击即等同 npm start）
 ├─ server.js                 # Node.js 服务：静态资源、对局、编译、持久化
-├─ public/                   # 原生 HTML/CSS/JS 界面
+├─ public/                   # 原生 HTML/CSS/JS 界面（app.js + learn.js 课程内容）
 ├─ examples/DSsBrain.cpp     # 唯一内置算法
 ├─ assets/                   # SVG/PNG/ICO 图标源与成品
 ├─ launcher/                 # 启动器 C++ 源码、资源文件、构建与图标脚本
@@ -298,7 +316,7 @@ curl -X POST "http://127.0.0.1:4173/api/tournaments" \
 │  ├─ PROTOCOL.md            # C++ 进程协议
 │  ├─ API.md                 # 本地 HTTP API
 │  ├─ preview.png            # 界面预览
-│  └─ Tongji_Gomoku_Assignment_2026.pdf
+│  ├─ Tongji_Gomoku_Assignment_2026.pdf
 ├─ data/                     # 自动生成，不提交（history / algorithms / tournaments）
 ├─ runtime/                  # 自动生成，不提交
 ├─ package.json
@@ -379,6 +397,7 @@ npm start       # 启动本地服务
 - 排位赛中途追加算法、暂停（当前局结束后生效、保留已下局次）、继续、删除赛事均按预期工作，已下完的对局带 `tournament` 标记保留在历史中。
 - 移出参赛算法通过验证：撤销该算法的全部对阵并重算积分榜，对局仍在历史中；重复移出返回 `PARTICIPANT_NOT_FOUND`，只剩一个算法时返回 `LAST_PARTICIPANT`。
 - 重试异常对阵通过验证：异常场次回到待赛并撤销其成绩，积分榜同步重算；对非异常场次调用返回 `409 MATCH_NOT_RETRYABLE`。
+- 算法学习页通过验证：六节切换、关键词过滤、代码复制与 `#learn&lesson=...` 深链均正常，α-β 示意图在 1440px 与 760px 下都不溢出。
 - 积分榜与对阵明细的算法名可点击筛选，只显示该算法在本赛事的对局，可一键恢复全部。
 - 算法命名与源码下载通过验证：导入时命名、重名拒绝、`GET /api/algorithms/:id/source` 可取回与上传一致的源码。
 - 发布包不包含任何本机历史对局，算法库仅保留 `builtin-dssbrain`。
