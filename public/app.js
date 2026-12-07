@@ -313,6 +313,7 @@ function setGame(game, cursor = game.moves.length) {
   state.game = game;
   state.cursor = Math.max(0, Math.min(cursor, game.moves.length));
   state.hover = null;
+  if (['human', 'ai', 'local'].includes(game.mode)) state.setupMode = game.mode;
   renderAll();
 }
 
@@ -1380,8 +1381,16 @@ async function resignHuman() {
 
 async function init() {
   bindEvents(); renderOpeningDemo(); renderAll(); renderHistory();
-  const initialView = location.hash.replace('#', '');
+  const [initialView, ...hashRest] = location.hash.replace('#', '').split('&');
   if (VIEWS.includes(initialView) && initialView !== 'arena') switchView(initialView);
+  const hashParams = new URLSearchParams(hashRest.join('&'));
+  const deepGame = hashParams.get('game');
+  if (deepGame) {
+    try {
+      await loadGame(deepGame);
+      if (hashParams.get('at') === 'last' && state.game) setGame(state.game, state.game.moves.length);
+    } catch {}
+  }
   try {
     const health = await api('/api/health');
     $('#compiler-status').textContent = health.compiler ? health.compiler.split('(')[0].trim() : '未检测到 g++';

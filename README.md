@@ -1,8 +1,9 @@
 <div align="center">
   <img src="assets/gomoku-256.png" width="112" alt="五子棋算法对战台图标" />
   <h1>TJU C++ 12×12 五子棋算法对战台</h1>
-  <p>面向 C++ 五子棋课程作业的可视化实验平台：真实编译、实时对局、逐手复盘、残局分支。</p>
+  <p>面向 C++ 五子棋课程作业的可视化实验平台：真实编译、实时对局、算法排位赛、逐手复盘、残局分支。</p>
   <p>
+    <img alt="Version" src="https://img.shields.io/badge/version-1.3.0-24594a?style=flat-square" />
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-24594a?style=flat-square" />
     <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-24594a?style=flat-square" />
     <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-17-c6a96b?style=flat-square" />
@@ -26,6 +27,8 @@
 本项目是 **同济大学（Tongji University，TJU）2026 五子棋程序设计大项目** 的本地算法对战与调试工具。它不替代在线评测，而是把 `stdin/stdout` 大脑程序的每一步变成可观察、可回放、可分支的实验。
 
 项目内置一份可运行的 C++17 算法 **DSsBrain**，同时支持导入任意符合协议的单文件 C++ 算法。服务端在本机调用 `g++` 真实编译并启动独立算法进程，不伪造落子结果。
+
+除了单局对战，它还能把多个算法放进同一场**循环赛排位**：两两对阵、黑白各半、胜 3 平 1 负 0，用来回答“新版到底强了多少”这个问题。
 
 - **零 npm 依赖**：只需 Node.js 22+ 与支持 C++17 的 `g++`。
 - **三种对局模式**：人机对局、双算法对局，以及两名真人共用同一设备轮流落子的本地双人对局。
