@@ -122,6 +122,7 @@ BASE='http://127.0.0.1:4173'
 | POST | `/api/tournaments` | 201 | 创建排位赛并自动开赛 |
 | GET | `/api/tournaments/:id` | 200 | 赛事详情：积分榜、对阵、逐局结果 |
 | POST | `/api/tournaments/:id/participants` | 201 | 中途追加参赛算法 |
+| POST | `/api/tournaments/:id/matches/:mid/retry` | 200 | 重试异常中断的对阵 |
 | POST | `/api/tournaments/:id/pause` | 200 | 暂停赛事 |
 | POST | `/api/tournaments/:id/resume` | 200 | 继续赛事 |
 | DELETE | `/api/tournaments/:id` | 200 | 删除赛事（对局记录保留在历史） |
@@ -1119,6 +1120,27 @@ curl -X DELETE "$BASE/api/tournaments/$ID/participants/p-xxxxxxxx"
 - `resume`：`status` 改为 `running`，从该对未完成的局次继续，不会重下已完成的局。
 - 均为 200：`{ "tournament": ... }`。
 
+### 12.6.1 `POST /api/tournaments/:id/matches/:mid/retry`
+
+重试异常中断的对阵。`:mid` 是 `matches[].id`。
+
+- 200：
+
+```json
+{
+  "tournament": { "...": "更新后的赛事" },
+  "discarded": { "games": 1, "winsA": 1, "winsB": 0 }
+}
+```
+
+- 语义：把该场重置为 `pending`，清空 `progress`、`games`、`gameResults`、`winsA/winsB`、`error`，整场重新开赛；积分榜按剩余对阵重算。已下完的对局本身仍保留在历史里。若赛事为 `paused`，重试后仍是待赛状态，点「继续」开始；若赛事已 `finished`，会回到 `running` 并立即开赛。
+- 409 `MATCH_NOT_RETRYABLE`：只有 `status = "error"` 的场次可以重试。
+- 404 `MATCH_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`。
+
+```bash
+curl -X POST "$BASE/api/tournaments/$ID/matches/$MID/retry"
+```
+
 ### 12.7 `DELETE /api/tournaments/:id`
 
 删除赛事本身。200：`{ "ok": true, "id": "..." }`。已经下完的对局仍保留在 `/api/history`，并带有 `game.tournament = { id, name, matchId, round }` 标记，可继续复盘、导出或删除。
@@ -1169,7 +1191,7 @@ curl "$BASE/app.js"
 
 ### HTTP 请求/输入错误
 
-`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`、`NOT_ENOUGH_ALGORITHMS`、`ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`、`PARTICIPANT_NOT_FOUND`、`LAST_PARTICIPANT`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
+`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`、`NOT_ENOUGH_ALGORITHMS`、`ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`、`PARTICIPANT_NOT_FOUND`、`LAST_PARTICIPANT`、`MATCH_NOT_FOUND`、`MATCH_NOT_RETRYABLE`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
 
 ### 源码/编译错误
 
