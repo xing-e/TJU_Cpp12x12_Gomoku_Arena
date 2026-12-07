@@ -1041,7 +1041,7 @@ function renderTournamentDetail() {
   const available = state.algorithms.filter(item => !tournament.participants.some(p => p.algorithmId === item.id));
   const runningMatch = (tournament.matches || []).find(match => match.status === 'running');
   const currentBlock = runningMatch
-    ? `<div class="current-match-bar"><span class="pulse-dot"></span><div><strong>${escapeHtml(runningMatch.aName)} vs ${escapeHtml(runningMatch.bName)}</strong><small>正在进行第 ${runningMatch.progress + 1}/${tournament.gamesPerPair} 局 · 当前比分 ${runningMatch.winsA} : ${runningMatch.winsB}</small></div></div>`
+    ? `<div class="current-match-bar"><span class="pulse-dot"></span><div><strong>${escapeHtml(runningMatch.aName)} vs ${escapeHtml(runningMatch.bName)}</strong><small>正在进行第 ${Math.min(runningMatch.progress + 1, tournament.gamesPerPair)}/${tournament.gamesPerPair} 局 · 当前比分 ${runningMatch.winsA} : ${runningMatch.winsB}</small></div></div>`
     : tournament.status === 'finished'
       ? `<div class="current-match-bar finished"><span>${icon('check')}</span><div><strong>全部对阵已结束</strong><small>共 ${settled} 场，可在下方点击任意一局复盘</small></div></div>`
       : '';

@@ -568,7 +568,8 @@ function publicTournament(tournament) {
         id: running.id,
         a: tournamentMatchName(tournament, running, 'a'),
         b: tournamentMatchName(tournament, running, 'b'),
-        games: running.games.length,
+        games: Array.isArray(running.gameResults) ? running.gameResults.length : 0,
+        progress: Number(running.progress) || 0,
         winsA: running.winsA,
         winsB: running.winsB
       };
