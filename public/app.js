@@ -1031,9 +1031,18 @@ function renderTournamentList() {
 }
 
 function gameChipLabel(game, index) {
-  const result = game.winner === 1 ? '黑胜' : game.winner === 2 ? '白胜' : '和棋';
-  const stone = game.winner === 1 ? 'black' : game.winner === 2 ? 'white' : 'draw';
-  return `<i class="chip-stone ${stone}"></i>第 ${index + 1} 局 ${result}`;
+  if (!game.winner) return `<i class="chip-stone draw"></i>第 ${index + 1} 局 <span class="chip-side">和棋</span>`;
+  const isBlack = game.winner === 1;
+  return `<i class="chip-stone ${isBlack ? 'black' : 'white'}"></i>第 ${index + 1} 局 <span class="chip-side">${game.winnerIsA ? '左方胜' : '右方胜'}</span><em>${isBlack ? '黑' : '白'}</em>`;
+}
+
+function gameChipTitle(game, index, match) {
+  const blackName = game.aIsBlack ? match.aName : match.bName;
+  const whiteName = game.aIsBlack ? match.bName : match.aName;
+  const winner = !game.winner
+    ? '和棋'
+    : `${game.winnerIsA ? '左方' : '右方'}（${game.winnerIsA ? match.aName : match.bName}）胜`;
+  return `第 ${index + 1} 局 · 黑方 ${blackName} · 白方 ${whiteName} · ${winner} · ${game.moves} 手`;
 }
 
 function renderTournamentDetail() {
@@ -1081,7 +1090,7 @@ function renderTournamentDetail() {
     return `<div class="match-row ${match.status}${aActive || bActive ? ' focused' : ''}">
       <div class="match-name"><button type="button" class="name-btn ${aActive ? 'active' : ''}" data-focus-participant="${escapeHtml(match.a)}"><strong>${escapeHtml(match.aName)}</strong></button><span>vs</span><button type="button" class="name-btn ${bActive ? 'active' : ''}" data-focus-participant="${escapeHtml(match.b)}"><strong>${escapeHtml(match.bName)}</strong></button></div>
       <div class="match-score"><strong>${match.winsA}</strong><span>:</span><strong>${match.winsB}</strong></div>
-      <div class="match-games">${games.length ? games.map((game, index) => `<button class="game-chip ${game.winner ? (game.winnerIsA ? 'side-a' : 'side-b') : 'draw'}" data-replay-id="${escapeHtml(game.id)}" title="第 ${index + 1} 局 · ${game.aIsBlack ? `${match.aName} 执黑` : `${match.bName} 执黑`} · ${game.winner === 1 ? '黑方获胜' : game.winner === 2 ? '白方获胜' : '和棋'} · ${game.moves} 手">${gameChipLabel(game, index)}</button>`).join('') : '<span class="match-empty">尚无对局</span>'}</div>
+      <div class="match-games">${games.length ? games.map((game, index) => `<button class="game-chip ${game.winner ? (game.winnerIsA ? 'side-a' : 'side-b') : 'draw'}" data-replay-id="${escapeHtml(game.id)}" title="${escapeHtml(gameChipTitle(game, index, match))}">${gameChipLabel(game, index)}</button>`).join('') : '<span class="match-empty">尚无对局</span>'}</div>
       <span class="match-status ${match.status}">${MATCH_STATUS[match.status] || match.status}</span>
     </div>`;
   }).join('');
