@@ -3,7 +3,7 @@
   <h1>Tongji C++ 12×12 五子棋算法对战台</h1>
   <p>面向 C++ 五子棋课程作业的可视化实验平台：真实编译、实时对局、算法排位赛、逐手复盘、残局分支。</p>
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-1.3.3-24594a?style=flat-square" />
+    <img alt="Version" src="https://img.shields.io/badge/version-1.3.4-24594a?style=flat-square" />
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-24594a?style=flat-square" />
     <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-24594a?style=flat-square" />
     <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-17-c6a96b?style=flat-square" />
@@ -56,10 +56,12 @@
 
 启动器会：
 
-- 检测 `http://127.0.0.1:4173` 上是否已有本服务；有则直接打开网页。
-- 否则隐藏启动 `node server.js`，等待健康检查通过后打开默认浏览器。
-- 将服务输出写入 `runtime/server.log`。
-- 若缺少 Node.js、`server.js` 或端口异常，显示明确错误。
+- 先检查 `4173` 起 11 个端口上有没有**同一份项目**在运行（健康检查会返回项目路径）：有则直接打开网页。
+- 若 `4173` 被**别的程序或旧的解压副本**占着，自动顺延到 `4174`～`4184` 的空闲端口启动，并打开正确的那个地址，不会再把旧界面当成新版。
+- 否则隐藏启动 `node server.js`，等待健康检查通过后打开默认浏览器；服务输出写入 `runtime/server.log`。
+- 缺少 Node.js、`server.js`，或端口全被占用时，给出明确错误提示。
+
+> 如果你之前解压过旧版本（例如 `Downloads\TJU_Gomoku_Arena_Windows`），那个目录里的服务可能还占着 `4173`。此时新版会自动开到 `4174`，浏览器地址栏会显示真实端口。想彻底清理：任务管理器（以管理员身份打开）结束占用 4173 的 `node.exe`，之后新版就会回到 `4173`。
 
 首次打开算法页时会自动编译 `examples/DSsBrain.cpp`，可能需要数秒。
 
@@ -71,7 +73,7 @@
 
 1. **继续运行**：点“更多信息”→“仍要运行”。只需一次，之后不再提示。
 2. **解除文件锁定**：右键 `GomokuArena.exe` → 属性 → 底部勾选“解除锁定”→“确定”；或在 PowerShell 执行 `Unblock-File .\GomokuArena.exe`，来源标记被清除后不再触发。
-3. **完全绕开 exe**：双击同目录的 **`启动对战台.bat`**，或在命令行执行 `npm start`。启动器只是方便打开浏览器，功能与脚本完全等价。
+3. **完全绕开 exe**：双击同目录的 **`启动对战台.bat`**（会自动挑选空闲端口），或在命令行执行 `npm start`。启动器只是方便打开浏览器，功能与脚本完全等价。
 
 > 想在分发层面彻底消除该提示，只能购买代码签名证书（OV/EV）并对 exe 签名，这一步无法用技术手段免费替代。`launcher/build.sh` 已预留签名步骤：设置 `SIGN_CERT`（.pfx 路径）与 `SIGN_PASSWORD` 后重新构建，会自动调用 `signtool` 签名并校验。
 
@@ -401,7 +403,7 @@ npm start       # 启动本地服务
 - 积分榜与对阵明细的算法名可点击筛选，只显示该算法在本赛事的对局，可一键恢复全部。
 - 算法命名与源码下载通过验证：导入时命名、重名拒绝、`GET /api/algorithms/:id/source` 可取回与上传一致的源码。
 - 发布包不包含任何本机历史对局，算法库仅保留 `builtin-dssbrain`。
-- Windows 启动器能启动服务、通过健康检查并打开网页。
+- Windows 启动器能启动服务、通过健康检查并打开网页；当 4173 被旧副本占用时自动改开其它空闲端口，不会打开旧界面。
 - 浏览器标签页图标（`public/favicon.svg`、`favicon.ico`、`apple-touch-icon.png`）与启动器图标同一套品牌标识，`/favicon.*` 均返回 200 与正确 MIME。
 - 页面无 JavaScript 语法错误。
 
