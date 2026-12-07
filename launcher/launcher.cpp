@@ -1,7 +1,9 @@
+#include <winsock2.h>
 #include <windows.h>
 #include <winhttp.h>
 
 #include <cwchar>
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -68,7 +70,8 @@ std::wstring quoteArgument(const std::wstring& value) {
     return quoted;
 }
 
-bool serviceIsReady(unsigned short port) {
+bool serviceRoot(unsigned short port, std::wstring& rootOut) {
+    rootOut.clear();
     bool ready = false;
     HINTERNET session = WinHttpOpen(L"GomokuArenaLauncher/1.0",
                                     WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -98,7 +101,21 @@ bool serviceIsReady(unsigned short port) {
                        WinHttpReadData(request, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
                     body.append(buffer, bytesRead);
                 }
-                ready = status == 200 && body.find("\"service\":\"gomoku-arena\"") != std::string::npos;
+                if (status == 200 && body.find("\"service\":\"gomoku-arena\"") != std::string::npos) {
+                    ready = true;
+                    const std::string marker = "\"root\":\"";
+                    const size_t start = body.find(marker);
+                    if (start != std::string::npos) {
+                        std::string raw;
+                        for (size_t i = start + marker.size(); i < body.size(); ++i) {
+                            const char ch = body[i];
+                            if (ch == '\\' && i + 1 < body.size()) { raw.push_back(body[++i]); continue; }
+                            if (ch == '"') break;
+                            raw.push_back(ch);
+                        }
+                        rootOut.assign(raw.begin(), raw.end());
+                    }
+                }
             }
             WinHttpCloseHandle(request);
         }
@@ -108,12 +125,74 @@ bool serviceIsReady(unsigned short port) {
     return ready;
 }
 
+bool serviceIsReady(unsigned short port) {
+    std::wstring ignored;
+    return serviceRoot(port, ignored);
+}
+
+std::wstring normalizePath(std::wstring path) {
+    for (wchar_t& ch : path) {
+        if (ch == L'/') ch = L'\\';
+        ch = static_cast<wchar_t>(towlower(ch));
+    }
+    while (path.size() > 1 && path.back() == L'\\') path.pop_back();
+    return path;
+}
+
+bool sameRoot(const std::wstring& a, const std::wstring& b) {
+    if (a.empty() || b.empty()) return false;
+    return normalizePath(a) == normalizePath(b);
+}
+
+bool portIsFree(unsigned short port) {
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
+    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    bool free = false;
+    if (sock != INVALID_SOCKET) {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(port);
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        free = bind(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+        closesocket(sock);
+    }
+    WSACleanup();
+    return free;
+}
+
+unsigned short findFreePort(unsigned short start) {
+    for (unsigned value = start; value <= static_cast<unsigned>(start) + 11 && value <= 65535; ++value) {
+        if (portIsFree(static_cast<unsigned short>(value))) return static_cast<unsigned short>(value);
+    }
+    return 0;
+}
+
+std::wstring environmentWithPort(unsigned short port) {
+    std::wstring block;
+    LPWCH environment = GetEnvironmentStringsW();
+    if (environment) {
+        for (LPWCH entry = environment; *entry; entry += std::wcslen(entry) + 1) {
+            const std::wstring item(entry);
+            if (item.rfind(L"PORT=", 0) == 0) continue;
+            block.append(item);
+            block.push_back(L'\0');
+        }
+        FreeEnvironmentStringsW(environment);
+    }
+    block += L"PORT=" + std::to_wstring(port);
+    block.push_back(L'\0');
+    block.push_back(L'\0');
+    return block;
+}
+
 void openBrowser(unsigned short port) {
     const std::wstring url = L"http://127.0.0.1:" + std::to_wstring(port) + L"/";
     const HINSTANCE result = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) {
-        MessageBoxW(nullptr, L"服务已经启动，但无法自动打开浏览器。请手动访问：\nhttp://127.0.0.1:4173",
-                    L"五子棋算法对战台", MB_ICONINFORMATION | MB_OK);
+        const std::wstring hint = L"服务已经启动，但无法自动打开浏览器。请手动访问：\nhttp://127.0.0.1:" +
+                                  std::to_wstring(port);
+        MessageBoxW(nullptr, hint.c_str(), L"五子棋算法对战台", MB_ICONINFORMATION | MB_OK);
     }
 }
 
@@ -121,11 +200,26 @@ void openBrowser(unsigned short port) {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const std::wstring root = moduleDirectory();
-    const unsigned short port = servicePort();
+    const unsigned short preferred = servicePort();
 
-    if (serviceIsReady(port)) {
-        openBrowser(port);
-        return 0;
+    // 先确认“同一份项目”是否已经在 4173 及其后几个端口上运行
+    for (unsigned offset = 0; offset <= 10; ++offset) {
+        const unsigned value = static_cast<unsigned>(preferred) + offset;
+        if (value > 65535) break;
+        std::wstring runningRoot;
+        if (serviceRoot(static_cast<unsigned short>(value), runningRoot) && sameRoot(runningRoot, root)) {
+            openBrowser(static_cast<unsigned short>(value));
+            return 0;
+        }
+    }
+
+    // 首选端口空闲就用它；被别的程序或旧版本副本占用时自动顺延，避免“打开却是旧版”
+    unsigned short port = portIsFree(preferred) ? preferred : findFreePort(static_cast<unsigned short>(preferred + 1));
+    if (port == 0) {
+        MessageBoxW(nullptr,
+                    L"4173 起的十几个端口都被占用，无法启动本地服务。\n\n请结束占用端口的 node.exe（可能是一个旧版本副本）后重试。",
+                    L"五子棋算法对战台 · 启动失败", MB_ICONERROR | MB_OK);
+        return 6;
     }
 
     const std::wstring server = root + L"\\server.js";
@@ -174,13 +268,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     PROCESS_INFORMATION process{};
     std::wstring command = quoteArgument(node) + L" " + quoteArgument(server);
+    std::wstring environment = environmentWithPort(port);
     DWORD creationFlags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB;
     BOOL created = CreateProcessW(node.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                  creationFlags, nullptr, root.c_str(), &startup, &process);
+                                  creationFlags, environment.data(), root.c_str(), &startup, &process);
     if (!created && GetLastError() == ERROR_ACCESS_DENIED) {
         creationFlags &= ~CREATE_BREAKAWAY_FROM_JOB;
         created = CreateProcessW(node.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                 creationFlags, nullptr, root.c_str(), &startup, &process);
+                                 creationFlags, environment.data(), root.c_str(), &startup, &process);
     }
     CloseHandle(log);
     CloseHandle(nullInput);
