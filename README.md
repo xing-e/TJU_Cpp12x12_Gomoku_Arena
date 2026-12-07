@@ -1,16 +1,16 @@
 <div align="center">
   <img src="assets/gomoku-256.png" width="112" alt="五子棋算法对战台图标" />
-  <h1>TJU C++ 12×12 五子棋算法对战台</h1>
+  <h1>Tongji C++ 12×12 五子棋算法对战台</h1>
   <p>面向 C++ 五子棋课程作业的可视化实验平台：真实编译、实时对局、算法排位赛、逐手复盘、残局分支。</p>
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-1.3.1-24594a?style=flat-square" />
+    <img alt="Version" src="https://img.shields.io/badge/version-1.3.2-24594a?style=flat-square" />
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-24594a?style=flat-square" />
     <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-24594a?style=flat-square" />
     <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-17-c6a96b?style=flat-square" />
     <img alt="Dependencies" src="https://img.shields.io/badge/npm_dependencies-0-c6a96b?style=flat-square" />
   </p>
   <p>
-    <a href="https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest/download/TJU_Gomoku_Arena_Windows.zip"><strong>下载完整压缩包</strong></a>
+    <a href="https://github.com/xing-e/Tongji_Cpp12x12_Gomoku_Arena/releases/latest/download/Tongji_Gomoku_Arena_Windows.zip"><strong>下载完整压缩包</strong></a>
     ·
     <a href="#快速开始">快速开始</a>
     ·
@@ -24,7 +24,7 @@
 
 ## 项目简介
 
-本项目是 **同济大学（Tongji University，TJU）2026 五子棋程序设计大项目** 的本地算法对战与调试工具。它不替代在线评测，而是把 `stdin/stdout` 大脑程序的每一步变成可观察、可回放、可分支的实验。
+本项目是 **同济大学（Tongji University）2026 五子棋程序设计大项目** 的本地算法对战与调试工具。它不替代在线评测，而是把 `stdin/stdout` 大脑程序的每一步变成可观察、可回放、可分支的实验。
 
 项目内置一份可运行的 C++17 算法 **DSsBrain**，同时支持导入任意符合协议的单文件 C++ 算法。服务端在本机调用 `g++` 真实编译并启动独立算法进程，不伪造落子结果。
 
@@ -48,7 +48,7 @@
 ### 方式一：Windows 一键启动（推荐）
 
 1. 安装 [Node.js 22+](https://nodejs.org/) 与 MinGW-w64 `g++`，确保 `node`、`g++` 均可用。
-2. 到 [Releases](https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena/releases/latest) 下载 **`TJU_Gomoku_Arena_Windows.zip`**（约 4 MB，含启动器、服务端、网页与内置算法），解压到任意目录。
+2. 到 [Releases](https://github.com/xing-e/Tongji_Cpp12x12_Gomoku_Arena/releases/latest) 下载 **`Tongji_Gomoku_Arena_Windows.zip`**（约 4 MB，含启动器、服务端、网页与内置算法），解压到任意目录。
 3. 双击解压目录中的 **`GomokuArena.exe`**。
 
 > **不要只下载 `GomokuArena.exe`。** 它只是一个启动器，需要读取同目录的 `server.js`、`public/`、`examples/` 才能工作；单独移动会提示“未找到 server.js”。源码方式可 `git clone` 整个仓库，等效于压缩包内容。
@@ -77,8 +77,8 @@
 ### 方式二：命令行启动
 
 ```bash
-git clone https://github.com/xing-e/TJU_Cpp12x12_Gomoku_Arena.git
-cd TJU_Cpp12x12_Gomoku_Arena
+git clone https://github.com/xing-e/Tongji_Cpp12x12_Gomoku_Arena.git
+cd Tongji_Cpp12x12_Gomoku_Arena
 npm start
 ```
 
@@ -134,8 +134,9 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 5. 支持暂停 / 继续：暂停在当前这一局结束后生效，恢复时从该对尚未打完的局次继续。
 6. **点算法名**：积分榜和对阵明细里的算法名都可点击，点一下只显示该算法在本赛事的全部对局，再点“显示全部”回到完整列表。
 7. **管理算法**：右上“管理算法”可把某个算法移出赛事；移出后它在本赛事的全部对阵从积分榜撤销，对局本身仍留在历史与复盘里，算法库不受影响。
-8. 对阵明细里每一局都是可点击的复盘入口，标签直接写明由哪一方获胜（如 `第 1 局 左方胜 黑`、`第 2 局 右方胜 白`、`第 3 局 和棋`），左右方对应本行左边/右边的算法；积分榜“最近一局”也可直接复盘。
-9. 每局都会带上赛事标记写入历史，可在历史页按算法筛选后批量导出或删除。
+8. **重试异常对阵**：某场因算法进程意外退出等原因标为“异常中断”时，该行右侧会出现“重试”按钮；确认后撤销这场已下的成绩、整场重新开赛，积分榜同步回退。
+9. 对阵明细里每一局都是可点击的复盘入口，标签直接写明由哪一方获胜（如 `第 1 局 左方胜 黑`、`第 2 局 右方胜 白`、`第 3 局 和棋`），左右方对应本行左边/右边的算法；积分榜“最近一局”也可直接复盘。
+10. 每局都会带上赛事标记写入历史，可在历史页按算法筛选后批量导出或删除。
 
 ### 导入算法
 
@@ -297,7 +298,7 @@ curl -X POST "http://127.0.0.1:4173/api/tournaments" \
 │  ├─ PROTOCOL.md            # C++ 进程协议
 │  ├─ API.md                 # 本地 HTTP API
 │  ├─ preview.png            # 界面预览
-│  └─ TJU_Gomoku_Assignment_2026.pdf
+│  └─ Tongji_Gomoku_Assignment_2026.pdf
 ├─ data/                     # 自动生成，不提交（history / algorithms / tournaments）
 ├─ runtime/                  # 自动生成，不提交
 ├─ package.json
@@ -328,7 +329,7 @@ g++ -O2 -std=c++17 -municode -mwindows -static -static-libgcc -static-libstdc++
 
 ### 2026 五子棋作业
 
-- 作业原文：[五子棋程序设计大项目 2026](docs/TJU_Gomoku_Assignment_2026.pdf)
+- 作业原文：[五子棋程序设计大项目 2026](docs/Tongji_Gomoku_Assignment_2026.pdf)
 - 当前规则：**12×12 自由五子棋、黑先、无禁手、连续 5 子或以上获胜**。
 - 评测环境以 PDF 为准：Linux x86_64 / Docker、C11 或 C++17、`-O2`、单文件不超过 1 MiB。
 - 评分、提交频率、积分和 AI 使用披露要求均以课程最新通知为准。
@@ -377,6 +378,7 @@ npm start       # 启动本地服务
 - 排位赛通过验证：6 个真实算法、15 组对阵全部由后台自动开赛；某组两局各自白胜时判为平局、双方各得 1 分，2:0 时胜方得 3 分；积分榜排序与并列名次正确。
 - 排位赛中途追加算法、暂停（当前局结束后生效、保留已下局次）、继续、删除赛事均按预期工作，已下完的对局带 `tournament` 标记保留在历史中。
 - 移出参赛算法通过验证：撤销该算法的全部对阵并重算积分榜，对局仍在历史中；重复移出返回 `PARTICIPANT_NOT_FOUND`，只剩一个算法时返回 `LAST_PARTICIPANT`。
+- 重试异常对阵通过验证：异常场次回到待赛并撤销其成绩，积分榜同步重算；对非异常场次调用返回 `409 MATCH_NOT_RETRYABLE`。
 - 积分榜与对阵明细的算法名可点击筛选，只显示该算法在本赛事的对局，可一键恢复全部。
 - 算法命名与源码下载通过验证：导入时命名、重名拒绝、`GET /api/algorithms/:id/source` 可取回与上传一致的源码。
 - 发布包不包含任何本机历史对局，算法库仅保留 `builtin-dssbrain`。
