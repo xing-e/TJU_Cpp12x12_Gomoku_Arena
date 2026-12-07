@@ -1091,7 +1091,7 @@ function renderTournamentDetail() {
       <div class="match-name"><button type="button" class="name-btn ${aActive ? 'active' : ''}" data-focus-participant="${escapeHtml(match.a)}"><strong>${escapeHtml(match.aName)}</strong></button><span>vs</span><button type="button" class="name-btn ${bActive ? 'active' : ''}" data-focus-participant="${escapeHtml(match.b)}"><strong>${escapeHtml(match.bName)}</strong></button></div>
       <div class="match-score"><strong>${match.winsA}</strong><span>:</span><strong>${match.winsB}</strong></div>
       <div class="match-games">${games.length ? games.map((game, index) => `<button class="game-chip ${game.winner ? (game.winnerIsA ? 'side-a' : 'side-b') : 'draw'}" data-replay-id="${escapeHtml(game.id)}" title="${escapeHtml(gameChipTitle(game, index, match))}">${gameChipLabel(game, index)}</button>`).join('') : '<span class="match-empty">尚无对局</span>'}</div>
-      <span class="match-status ${match.status}">${MATCH_STATUS[match.status] || match.status}</span>
+      <div class="match-side"><span class="match-status ${match.status}">${MATCH_STATUS[match.status] || match.status}</span>${match.status === 'error' ? `<button type="button" class="retry-match" data-retry-match="${escapeHtml(match.id)}" title="撤销该场已下成绩并重新开赛">${icon('refresh')}重试</button>` : ''}</div>
     </div>`;
   }).join('');
   box.innerHTML = `<div class="panel tournament-panel">
@@ -1165,6 +1165,27 @@ async function removeTournamentParticipant(participantId, name) {
     openTournamentManage();
     const removed = result.removed || {};
     toast(`已移出“${name}”，撤销 ${removed.matches || 0} 场对阵（${removed.games || 0} 局）。`);
+  } catch (error) {
+    toast(error.message, 'error', 7000);
+  }
+}
+
+async function retryTournamentMatch(matchId) {
+  const tournament = state.tournament;
+  if (!tournament) return;
+  const match = (tournament.matches || []).find(item => item.id === matchId);
+  if (!match) return;
+  const played = (match.gameResults || []).length;
+  const confirmed = window.confirm(`重试“${match.aName} vs ${match.bName}”？\n\n该场已完成的 ${played} 局成绩会从积分榜撤销，然后整场重新开赛；对局本身仍保留在历史里。`);
+  if (!confirmed) return;
+  try {
+    const result = await api(`/api/tournaments/${encodeURIComponent(tournament.id)}/matches/${encodeURIComponent(matchId)}/retry`, { method: 'POST', body: '{}' });
+    state.tournament = result.tournament;
+    await loadTournaments(false);
+    renderTournamentList();
+    renderTournamentDetail();
+    const discarded = result.discarded || {};
+    toast(`已重置“${match.aName} vs ${match.bName}”，撤销 ${discarded.games || 0} 局成绩${result.tournament.status === 'paused' ? '；赛事处于暂停，点“继续”后开赛' : '，正在重新开赛'}。`);
   } catch (error) {
     toast(error.message, 'error', 7000);
   }
@@ -1299,6 +1320,8 @@ function bindEvents() {
     if (event.target.closest('#refresh-tournament')) { openTournamentView(); return; }
     if (event.target.closest('#tournament-add-participant')) { addTournamentParticipant(); return; }
     if (event.target.closest('#manage-tournament')) { openTournamentManage(); return; }
+    const retryTarget = event.target.closest('[data-retry-match]');
+    if (retryTarget) { retryTournamentMatch(retryTarget.dataset.retryMatch); return; }
     const focusTarget = event.target.closest('[data-focus-participant]');
     if (focusTarget) {
       state.tournamentFocus = focusTarget.dataset.focusParticipant;
