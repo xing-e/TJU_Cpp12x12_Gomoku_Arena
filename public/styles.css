@@ -511,7 +511,9 @@ code { font-family: Consolas, "Courier New", monospace; color: var(--ink-soft); 
 .match-empty { font-size: 10px; color: #a7aca6; }
 .game-chip { display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--line); background: #fdfdf8; border-radius: 3px; padding: 2px 6px; font-size: 10px; color: var(--muted-dark); transition: border-color .15s, color .15s; }
 .game-chip:hover { border-color: var(--ink); color: var(--ink); }
-.game-chip em { font-style: normal; font-size: 9px; opacity: .8; }
+.game-chip em { font-style: normal; font-size: 9px; line-height: 1; padding: 1px 3px; border-radius: 2px; background: rgba(24, 62, 51, .07); color: inherit; }
+.game-chip.side-b em { background: rgba(174, 146, 92, .16); }
+.chip-side { white-space: nowrap; }
 .game-chip.side-a { border-color: #b7c8ba; color: #2c5b45; }
 .game-chip.side-b { border-color: #cfc3a4; color: #7a6231; }
 .game-chip.draw { border-color: #d6d8d3; color: var(--muted); }
