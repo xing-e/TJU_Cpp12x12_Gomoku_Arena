@@ -23,7 +23,7 @@ const state = {
   autoTimer: null, replayTimer: null, hover: null, boardSize: 0,
   tournaments: [], tournament: null, tournamentTimer: null, tournamentFocus: null,
   learnLesson: (typeof LESSONS !== 'undefined' && LESSONS[0]) ? LESSONS[0].id : 'basics', learnFilter: '',
-  tournamentDraft: { name: '', gamesPerPair: 2, selected: [] }, reopenTournamentAfterCompile: false
+  tournamentDraft: { name: '', gamesPerPair: 2, parallelism: 1, selected: [] }, reopenTournamentAfterCompile: false
 };
 
 const canvas = $('#gomoku-board');
@@ -69,6 +69,27 @@ function formatMs(value) {
   const ms = Number(value || 0);
   if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(ms >= 10000 ? 1 : 2)} s`;
+}
+
+function formatDuration(value) {
+  const total = Math.max(0, Math.round(Number(value || 0) / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours) return `${hours} 小时 ${minutes} 分`;
+  if (minutes) return `${minutes} 分 ${seconds} 秒`;
+  return `${seconds} 秒`;
+}
+
+function tournamentEtaText(tournament) {
+  const timing = tournament.timing;
+  if (!timing) return '';
+  if (!timing.remainingGames) return '全部结束';
+  if (tournament.status === 'paused') {
+    return timing.etaMs == null ? `已暂停 · 剩余 ${timing.remainingGames} 局` : `已暂停 · 预计还需 ${formatDuration(timing.etaMs)}`;
+  }
+  if (timing.etaMs == null) return '预计剩余：计算中';
+  return `预计剩余 ${formatDuration(timing.etaMs)}`;
 }
 
 function formatBytes(value) {
@@ -1106,12 +1127,31 @@ function renderTournamentDetail() {
   const progress = tournament.progress;
   const settled = progress.done + progress.error;
   const available = state.algorithms.filter(item => !tournament.participants.some(p => p.algorithmId === item.id));
-  const runningMatch = (tournament.matches || []).find(match => match.status === 'running');
-  const currentBlock = runningMatch
-    ? `<div class="current-match-bar"><span class="pulse-dot"></span><div><strong>${escapeHtml(runningMatch.aName)} vs ${escapeHtml(runningMatch.bName)}</strong><small>正在进行第 ${Math.min(runningMatch.progress + 1, tournament.gamesPerPair)}/${tournament.gamesPerPair} 局 · 当前比分 ${runningMatch.winsA} : ${runningMatch.winsB}</small></div></div>`
+  const runningMatches = (tournament.currentMatches && tournament.currentMatches.length)
+    ? tournament.currentMatches
+    : (tournament.matches || []).filter(match => match.status === 'running');
+  const currentBlock = runningMatches.length
+    ? `<div class="current-matches">${runningMatches.map(match => `<div class="current-match-bar"><span class="pulse-dot"></span><div><strong>${escapeHtml(match.a)} vs ${escapeHtml(match.b)}</strong><small>正在进行第 ${Math.min(match.progress + 1, tournament.gamesPerPair)}/${tournament.gamesPerPair} 局 · 当前比分 ${match.winsA} : ${match.winsB}</small></div></div>`).join('')}</div>`
     : tournament.status === 'finished'
       ? `<div class="current-match-bar finished"><span>${icon('check')}</span><div><strong>全部对阵已结束</strong><small>共 ${settled} 场，可在下方点击任意一局复盘</small></div></div>`
       : '';
+  const parallel = Number(tournament.parallelism) || 1;
+  const timing = tournament.timing || null;
+  const averageNote = timing && timing.averageGameMs
+    ? ` · 平均每局 ${formatDuration(timing.averageGameMs)}`
+    : '';
+  const statsBlock = `<div class="tournament-stats">
+    <div class="parallel-stepper" role="group" aria-label="同时进行的比赛场数">
+      <span>并行</span>
+      <button type="button" class="step-btn" data-parallel-delta="-1" ${parallel <= 1 ? 'disabled' : ''} aria-label="减少并行场数">−</button>
+      <strong>${parallel}</strong>
+      <button type="button" class="step-btn" data-parallel-delta="1" ${parallel >= 4 ? 'disabled' : ''} aria-label="增加并行场数">+</button>
+      <span>场</span>
+    </div>
+    <span class="stats-divider"></span>
+    <span class="eta-line">${icon('clock')}${tournamentEtaText(tournament)}</span>
+    <span class="stats-note">已完成 ${timing ? timing.doneGames : 0}/${timing ? timing.totalGames : 0} 局${averageNote}</span>
+  </div>`;
   const standings = tournament.standings || [];
   const standingsHtml = standings.length ? `<table class="standings-table">
     <thead><tr><th>名次</th><th>算法</th><th>积分</th><th>场次</th><th>胜 / 平 / 负</th><th>局分</th><th>最近一局</th></tr></thead>
@@ -1160,6 +1200,7 @@ function renderTournamentDetail() {
     </div>
     ${currentBlock}
     <div class="tournament-progress"><div class="bar"><i style="width:${tournamentPercent(progress)}%"></i></div><span>${tournamentPercent(progress)}%</span></div>
+    ${statsBlock}
     <div class="standings-wrap">${standingsHtml}</div>
     <div class="tournament-add">
       <select id="tournament-add-algorithm" class="select" aria-label="选择要加入排位赛的算法">
@@ -1169,7 +1210,7 @@ function renderTournamentDetail() {
       <button class="upload-inline" data-upload-slot="tournament-add">${icon('upload')}上传新算法加入</button>
     </div>
     ${focusBar}
-    <div class="match-list-head"><strong>对阵明细</strong><span>${shownMatches.length} 场${focus ? '（已筛选）' : ''} · ${progress.done} 场完成${progress.running ? ' · 1 场进行中' : ''} · ${progress.pending} 场待赛${progress.error ? ` · ${progress.error} 场异常` : ''}</span></div>
+    <div class="match-list-head"><strong>对阵明细</strong><span>${shownMatches.length} 场${focus ? '（已筛选）' : ''} · ${progress.done} 场完成${progress.running ? ` · ${progress.running} 场进行中` : ''} · ${progress.pending} 场待赛${progress.error ? ` · ${progress.error} 场异常` : ''}</span></div>
     <div class="match-list" id="tournament-match-list">${matchesHtml || '<div class="list-empty">暂无对阵。</div>'}</div>
   </div>`;
   if (keepValue) {
@@ -1196,6 +1237,25 @@ function openTournamentManage() {
     ? '赛事至少要保留一个算法；如果不再需要这场赛事，请直接删除赛事。'
     : '移出后，该算法在本赛事的全部对阵（含已下完的局）会从积分榜撤销；对局本身仍保留在历史与复盘中。';
   openModal('tournament-manage-modal');
+}
+
+async function changeTournamentParallelism(delta) {
+  const tournament = state.tournament;
+  if (!tournament || !delta) return;
+  const current = Number(tournament.parallelism) || 1;
+  const next = Math.max(1, Math.min(4, current + delta));
+  if (next === current) return;
+  try {
+    const result = await api(`/api/tournaments/${encodeURIComponent(tournament.id)}/parallelism`, {
+      method: 'POST',
+      body: JSON.stringify({ parallelism: next })
+    });
+    state.tournament = result.tournament;
+    renderTournamentDetail();
+    toast(`已改为 ${next} 场并行${next > current ? '，马上补开新场次' : '，多余的场次打完当前局后停止'}。`);
+  } catch (error) {
+    toast(error.message, 'error', 7000);
+  }
 }
 
 async function removeTournamentParticipant(participantId, name) {
@@ -1242,9 +1302,10 @@ async function retryTournamentMatch(matchId) {
 }
 
 function openTournamentModal() {
-  state.tournamentDraft = { name: '', gamesPerPair: 2, selected: [] };
+  state.tournamentDraft = { name: '', gamesPerPair: 2, parallelism: 1, selected: [] };
   $('#tournament-name').value = '';
   $('#tournament-games').value = '2';
+  $('#tournament-parallel').value = '1';
   renderTournamentPicker();
   openModal('tournament-modal');
 }
@@ -1262,8 +1323,9 @@ function renderTournamentPicker() {
   const count = selected.length;
   const pairs = count * (count - 1) / 2;
   const perPair = state.tournamentDraft.gamesPerPair;
+  const parallel = state.tournamentDraft.parallelism;
   $('#tournament-preview').innerHTML = count >= 2
-    ? `共 <strong>${pairs}</strong> 组对阵 × 每对 <strong>${perPair}</strong> 局 = <strong>${pairs * perPair}</strong> 局对弈，创建后自动按顺序进行。`
+    ? `共 <strong>${pairs}</strong> 组对阵 × 每对 <strong>${perPair}</strong> 局 = <strong>${pairs * perPair}</strong> 局对弈，按 <strong>${parallel}</strong> 场并行进行；开赛后仍可随时调整。`
     : '至少选择两个算法才能开赛。';
 }
 
@@ -1272,13 +1334,14 @@ async function createTournament() {
   if (selected.length < 2) { toast('请至少选择两个算法。', 'error'); return; }
   const name = ($('#tournament-name').value || '').trim().slice(0, 120) || `排位赛 ${state.tournaments.length + 1}`;
   const gamesPerPair = Number($('#tournament-games').value) || 2;
+  const parallelism = Number($('#tournament-parallel').value) || 1;
   const button = $('#confirm-tournament');
   button.disabled = true;
   button.innerHTML = '<span class="loading-spinner"></span>正在准备算法';
   try {
     const { tournament } = await api('/api/tournaments', {
       method: 'POST',
-      body: JSON.stringify({ name, gamesPerPair, algorithmIds: selected })
+      body: JSON.stringify({ name, gamesPerPair, parallelism, algorithmIds: selected })
     });
     closeModal();
     state.tournament = tournament;
@@ -1374,6 +1437,11 @@ function bindEvents() {
     if (event.target.closest('#refresh-tournament')) { openTournamentView(); return; }
     if (event.target.closest('#tournament-add-participant')) { addTournamentParticipant(); return; }
     if (event.target.closest('#manage-tournament')) { openTournamentManage(); return; }
+    const parallelStep = event.target.closest('[data-parallel-delta]');
+    if (parallelStep && !parallelStep.disabled) {
+      changeTournamentParallelism(Number(parallelStep.dataset.parallelDelta));
+      return;
+    }
     const retryTarget = event.target.closest('[data-retry-match]');
     if (retryTarget) { retryTournamentMatch(retryTarget.dataset.retryMatch); return; }
     const focusTarget = event.target.closest('[data-focus-participant]');
@@ -1453,6 +1521,11 @@ function bindEvents() {
     }
     if (event.target.id === 'tournament-games') {
       state.tournamentDraft.gamesPerPair = Number(event.target.value);
+      renderTournamentPicker();
+      return;
+    }
+    if (event.target.id === 'tournament-parallel') {
+      state.tournamentDraft.parallelism = Number(event.target.value) || 1;
       renderTournamentPicker();
       return;
     }

@@ -38,6 +38,7 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M7 4h10v4a5 5 0 0 1-10 0zM7 5H4v2a3 3 0 0 0 3 3M17 5h3v2a3 3 0 0 1-3 3M12 13v4M8 21h8M9 17h6"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-cap" viewBox="0 0 24 24"><path d="M3 9.5 12 5l9 4.5-9 4.5z"/><path d="M7 11.5V17c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5v-5.5"/><path d="M21 9.5v5"/></symbol>
   </svg>
 
@@ -351,6 +352,15 @@
             <option value="6">6 局 · 黑白各 3 局</option>
             <option value="8">8 局 · 黑白各 4 局</option>
             <option value="10">10 局 · 黑白各 5 局</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" for="tournament-parallel"><strong>同时进行场数</strong><span>越多越快，也更吃 CPU</span></label>
+          <select id="tournament-parallel" class="select">
+            <option value="1">1 场 · 顺序进行</option>
+            <option value="2">2 场 · 并行</option>
+            <option value="3">3 场 · 并行</option>
+            <option value="4">4 场 · 并行</option>
           </select>
         </div>
       </div>

@@ -529,7 +529,7 @@ code { font-family: Consolas, "Courier New", monospace; color: var(--ink-soft); 
 .empty-tournament h3 { font-family: var(--serif); font-size: 21px; color: var(--text); margin: 4px 0 0; }
 .empty-tournament p { font-size: 11px; margin: 0 0 8px; }
 
-.tournament-form-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; margin-bottom: 20px; }
+.tournament-form-grid { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 16px; margin-bottom: 20px; }
 .picker-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .picker-head div { display: flex; align-items: baseline; gap: 8px; }
 .picker-head strong { font-size: 11px; }
@@ -672,4 +672,23 @@ code { font-family: Consolas, "Courier New", monospace; color: var(--ink-soft); 
   .lesson-head h2 { font-size: 21px; }
   .code-body { font-size: 10.5px; }
   .lesson-foot { flex-direction: column; align-items: flex-start; }
+}
+
+/* ── 排位赛：并行场数与预计剩余时间 ───────────────────── */
+.current-matches { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.current-matches .current-match-bar { margin-top: 0; }
+.tournament-stats { margin-top: 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted); }
+.parallel-stepper { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; border: 1px solid var(--line); border-radius: 3px; background: #fdfdf8; }
+.parallel-stepper > span { font-size: 10px; color: var(--muted); }
+.parallel-stepper strong { font-family: Georgia, serif; font-size: 14px; font-weight: 400; min-width: 12px; text-align: center; color: var(--ink); }
+.step-btn { width: 20px; height: 20px; border: 1px solid var(--line); background: #f7f8f1; border-radius: 2px; color: var(--muted-dark); font-size: 13px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
+.step-btn:hover:not(:disabled) { border-color: var(--ink-soft); color: var(--ink); background: #f2f5ef; }
+.step-btn:disabled { opacity: .35; cursor: default; }
+.stats-divider { width: 1px; height: 12px; background: var(--line); }
+.tournament-stats .eta-line { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); font-weight: 550; }
+.tournament-stats .eta-line svg { width: 13px; height: 13px; color: var(--gold-dark, #8a6f3d); }
+.tournament-stats .stats-note { color: var(--muted); }
+@media (max-width: 760px) {
+  .tournament-stats { gap: 8px; }
+  .stats-divider { display: none; }
 }

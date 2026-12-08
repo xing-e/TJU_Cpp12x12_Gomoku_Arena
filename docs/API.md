@@ -1077,15 +1077,16 @@ curl -OJ "$BASE/api/algorithms/algo-xxxxxxxx/source"
 | `name` | string | 赛事名称，必填，最长 120 字符 |
 | `gamesPerPair` | int | 每对算法对局数，取 `2/4/6/8/10`，缺省 2；奇数局按 A、B、A… 交替先手，因此偶数局天然黑白各半 |
 | `algorithmIds` | string[] | 至少 2 个算法 ID，重复项自动去重，按数组顺序决定对阵顺序 |
+| `parallelism` | int | 同时进行的场数，`1..4`，缺省 1；越大越快但更吃 CPU |
 
-- 201：`{ "tournament": <Tournament> }`，此时 `status = "running"`，后台串行开赛。
-- 400 `INVALID_NAME`、`INVALID_BODY`、`NOT_ENOUGH_ALGORITHMS`
+- 201：`{ "tournament": <Tournament> }`，此时 `status = "running"`，后台按 `parallelism` 并发开赛。
+- 400 `INVALID_NAME`、`INVALID_BODY`、`NOT_ENOUGH_ALGORITHMS`；`parallelism` 超出范围会被夹到 `1..4`
 - 404 `ALGORITHM_NOT_FOUND`
 - 409 `DUPLICATE_PARTICIPANT_NAME`：同一赛事内出现同名算法，需先重命名
 
 ```bash
 curl -X POST "$BASE/api/tournaments" -H "Content-Type: application/json" \
-  -d '{"name":"6 月算法联赛","gamesPerPair":2,"algorithmIds":["builtin-dssbrain","algo-xxxxxxxx"]}'
+  -d '{"name":"6 月算法联赛","gamesPerPair":2,"parallelism":2,"algorithmIds":["builtin-dssbrain","algo-xxxxxxxx"]}'
 ```
 
 ### 12.4 `GET /api/tournaments/:id`
@@ -1096,17 +1097,20 @@ curl -X POST "$BASE/api/tournaments" -H "Content-Type: application/json" \
 |---|---|
 | `status` | `running` / `paused` / `finished` |
 | `gamesPerPair` | 每对算法局数 |
+| `parallelism` | 同时进行场数（1–4） |
+| `timing` | `{ parallelism, totalGames, doneGames, remainingGames, averageGameMs, etaMs }`：预计剩余时间依据已完成对局的实测平均耗时 |
 | `participants[]` | `{ id, name, algorithmId, addedAt }`；`id` 是参赛者 ID（`p-...`），不是算法 ID |
 | `standings[]` | 积分榜，见下 |
 | `progress` | `{ matches, done, pending, running, error }` |
-| `currentMatch` | 正在进行的对阵摘要 `{ id, a, b, games, winsA, winsB }` 或 `null` |
+| `currentMatch` | 正在进行的对阵摘要 `{ id, a, b, games, progress, winsA, winsB }` 或 `null` |
+| `currentMatches[]` | 所有正在进行的对阵，结构与 `currentMatch` 相同 |
 | `matches[]` | `{ id, a, b, aName, bName, status, result, winsA, winsB, progress, games[], gameResults[], error, startedAt, finishedAt }` |
 
 `standings[]` 每行：`rank`、`id`、`name`、`algorithmId`、`wins`、`draws`、`losses`、`played`、`points`、`gameWins`、`gameLosses`、`lastGameId`（该算法最近一局的 `game.id`，可直接 `/api/games/:id` 复盘）。
 
 计分与排序：**胜 3 分、平 1 分、负 0 分**；依次比较 `points` → `wins` → `gameWins - gameLosses` → 名称（`zh-Hans-CN`）。三项完全并列时共享同一 `rank`。
 
-`matches[].gameResults[]` 每项：`{ id, winner, aIsBlack, winnerIsA, moves, reason, status }`。`winner` 为 1/2/0（黑/白/和），`winnerIsA` 表示 A 方是否获胜。
+`matches[].gameResults[]` 每项：`{ id, winner, aIsBlack, winnerIsA, moves, durationMs, reason, status }`，`durationMs` 为该局从建局到结束的实测耗时。`winner` 为 1/2/0（黑/白/和），`winnerIsA` 表示 A 方是否获胜。
 
 ### 12.5 `POST /api/tournaments/:id/participants`
 
@@ -1171,6 +1175,24 @@ curl -X DELETE "$BASE/api/tournaments/$ID/participants/p-xxxxxxxx"
 curl -X POST "$BASE/api/tournaments/$ID/matches/$MID/retry"
 ```
 
+### 12.6.2 `POST /api/tournaments/:id/parallelism`
+
+调整同时进行的场数，可在赛事进行中调用。
+
+```json
+{ "parallelism": 3 }
+```
+
+- 200：`{ "tournament": <Tournament> }`。
+- 调高：立即补开新场次，直到达到新数量。
+- 调低：**不打断正在下的对局**，它们打完当前场次后按新数量继续。
+- 400 `INVALID_PARALLELISM`：不是 `1..4` 的整数。
+- 404 `TOURNAMENT_NOT_FOUND`。
+
+```bash
+curl -X POST "$BASE/api/tournaments/$ID/parallelism" -H "Content-Type: application/json" -d '{"parallelism":2}'
+```
+
 ### 12.7 `DELETE /api/tournaments/:id`
 
 删除赛事本身。200：`{ "ok": true, "id": "..." }`。已经下完的对局仍保留在 `/api/history`，并带有 `game.tournament = { id, name, matchId, round }` 标记，可继续复盘、导出或删除。
@@ -1221,7 +1243,7 @@ curl "$BASE/app.js"
 
 ### HTTP 请求/输入错误
 
-`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`、`NOT_ENOUGH_ALGORITHMS`、`ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`、`PARTICIPANT_NOT_FOUND`、`LAST_PARTICIPANT`、`MATCH_NOT_FOUND`、`MATCH_NOT_RETRYABLE`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
+`INVALID_JSON`、`JSON_TOO_LARGE`、`INVALID_BODY`、`INVALID_MODE`、`INVALID_PLAYER`、`ALGORITHM_REQUIRED`、`ALGORITHM_NOT_FOUND`、`TOURNAMENT_NOT_FOUND`、`NOT_ENOUGH_ALGORITHMS`、`INVALID_PARALLELISM`、`ALREADY_PARTICIPANT`、`DUPLICATE_PARTICIPANT_NAME`、`PARTICIPANT_NOT_FOUND`、`LAST_PARTICIPANT`、`MATCH_NOT_FOUND`、`MATCH_NOT_RETRYABLE`、`GAME_NOT_FOUND`、`GAME_NOT_PLAYING`、`GAME_INITIALIZING`、`NOT_HUMAN_TURN`、`NOT_ALGORITHM_TURN`、`NO_ACTIVE_PROCESS`、`INVALID_COLOR`、`INVALID_COORDINATE`、`OCCUPIED`、`INVALID_CURSOR`、`SYNC_MISMATCH`、`API_NOT_FOUND`。
 
 ### 源码/编译错误
 

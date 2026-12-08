@@ -42,6 +42,14 @@ const RAPFI_TURN_MS = (() => {
   if (!Number.isFinite(configured) || configured < 100) return 1400;
   return Math.min(Math.round(configured), TURN_TIMEOUT_MS - 300);
 })();
+const MAX_PARALLELISM = 4;
+
+function normalizeParallelism(value, fallback = 1) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(1, Math.min(MAX_PARALLELISM, Math.round(number)));
+}
+
 const BUILT_INS = [
   { id: 'builtin-dssbrain', name: 'DSsBrain', filename: 'DSsBrain.cpp' },
   {
@@ -62,7 +70,7 @@ const games = new Map();
 const algorithms = new Map();
 const tournaments = new Map();
 const runtimes = new Map();
-const tournamentWorkers = new Set();
+const tournamentWorkers = new Map();
 let nextGameNo = 1;
 let historyWriteQueue = Promise.resolve();
 let tournamentWriteQueue = Promise.resolve();
@@ -250,6 +258,7 @@ async function loadState() {
           }
         }
         item.gamesPerPair = [2, 4, 6, 8, 10].includes(item.gamesPerPair) ? item.gamesPerPair : 2;
+        item.parallelism = normalizeParallelism(item.parallelism);
         tournaments.set(item.id, item);
       }
     }
@@ -612,12 +621,50 @@ function tournamentStandings(tournament) {
   return rows;
 }
 
+function tournamentTiming(tournament) {
+  const parallelism = normalizeParallelism(tournament.parallelism);
+  const totalGames = tournament.matches.length * tournament.gamesPerPair;
+  let doneGames = 0;
+  let timedGames = 0;
+  let timedMs = 0;
+  for (const match of tournament.matches) {
+    for (const result of Array.isArray(match.gameResults) ? match.gameResults : []) {
+      doneGames += 1;
+      const duration = Number(result.durationMs);
+      if (Number.isFinite(duration) && duration > 0) {
+        timedGames += 1;
+        timedMs += duration;
+      }
+    }
+  }
+  const averageGameMs = timedGames ? Math.round(timedMs / timedGames) : null;
+  const remainingGames = Math.max(0, totalGames - doneGames);
+  const etaMs = remainingGames === 0
+    ? 0
+    : (averageGameMs ? Math.round(remainingGames * averageGameMs / parallelism) : null);
+  return { parallelism, totalGames, doneGames, remainingGames, averageGameMs, etaMs };
+}
+
+function tournamentMatchSummary(tournament, match) {
+  return {
+    id: match.id,
+    a: tournamentMatchName(tournament, match, 'a'),
+    b: tournamentMatchName(tournament, match, 'b'),
+    games: Array.isArray(match.gameResults) ? match.gameResults.length : 0,
+    progress: Number(match.progress) || 0,
+    winsA: match.winsA,
+    winsB: match.winsB
+  };
+}
+
 function publicTournament(tournament) {
   return {
     id: tournament.id,
     name: tournament.name,
     status: tournament.status,
     gamesPerPair: tournament.gamesPerPair,
+    parallelism: normalizeParallelism(tournament.parallelism),
+    timing: tournamentTiming(tournament),
     createdAt: tournament.createdAt,
     updatedAt: tournament.updatedAt,
     participants: tournament.participants.map(item => ({ ...item })),
@@ -631,17 +678,11 @@ function publicTournament(tournament) {
     },
     currentMatch: (() => {
       const running = tournament.matches.find(match => match.status === 'running');
-      if (!running) return null;
-      return {
-        id: running.id,
-        a: tournamentMatchName(tournament, running, 'a'),
-        b: tournamentMatchName(tournament, running, 'b'),
-        games: Array.isArray(running.gameResults) ? running.gameResults.length : 0,
-        progress: Number(running.progress) || 0,
-        winsA: running.winsA,
-        winsB: running.winsB
-      };
+      return running ? tournamentMatchSummary(tournament, running) : null;
     })(),
+    currentMatches: tournament.matches
+      .filter(match => match.status === 'running')
+      .map(match => tournamentMatchSummary(tournament, match)),
     matches: tournament.matches.map(match => ({
       id: match.id,
       a: match.a,
@@ -738,6 +779,7 @@ async function createTournament(body) {
     name,
     status: 'running',
     gamesPerPair,
+    parallelism: normalizeParallelism(body.parallelism),
     createdAt: now(),
     updatedAt: now(),
     participants,
@@ -826,36 +868,57 @@ async function retryTournamentMatch(tournament, matchId) {
   return { tournament: publicTournament(tournament), discarded };
 }
 
+// 每个赛事维护若干“泳道”，每条泳道一次只打一场；总分并发数由 tournament.parallelism 控制。
 function ensureTournamentWorker(tournament) {
   if (tournament.status !== 'running') return;
-  if (tournamentWorkers.has(tournament.id)) return;
-  tournamentWorkers.add(tournament.id);
-  (async () => {
-    try {
-      while (true) {
-        const current = tournaments.get(tournament.id);
-        if (!current || current.status !== 'running') break;
-        const match = current.matches.find(item => item.status === 'pending');
-        if (!match) {
+  const target = normalizeParallelism(tournament.parallelism);
+  let state = tournamentWorkers.get(tournament.id);
+  if (!state) {
+    state = { lanes: 0 };
+    tournamentWorkers.set(tournament.id, state);
+  }
+  while (state.lanes < target) {
+    state.lanes += 1;
+    runTournamentLane(tournament, state).catch(error => {
+      console.error('排位赛调度异常：', error);
+    });
+  }
+}
+
+async function runTournamentLane(tournament, state) {
+  try {
+    while (true) {
+      const current = tournaments.get(tournament.id);
+      if (!current || current.status !== 'running') break;
+      if (state.lanes > normalizeParallelism(current.parallelism)) break;
+      const match = current.matches.find(item => item.status === 'pending');
+      if (!match) break;
+      try {
+        await runTournamentMatch(current, match);
+      } catch (error) {
+        match.status = 'error';
+        match.error = { message: error.message || String(error), at: now() };
+        match.finishedAt = now();
+        current.updatedAt = now();
+        await persistTournaments();
+      }
+    }
+  } finally {
+    state.lanes -= 1;
+    if (state.lanes <= 0) {
+      tournamentWorkers.delete(tournament.id);
+      const current = tournaments.get(tournament.id);
+      if (current && current.status === 'running') {
+        if (current.matches.some(item => item.status === 'pending')) {
+          ensureTournamentWorker(current);
+        } else {
           current.status = 'finished';
           current.updatedAt = now();
-          await persistTournaments();
-          break;
-        }
-        try {
-          await runTournamentMatch(current, match);
-        } catch (error) {
-          match.status = 'error';
-          match.error = { message: error.message || String(error), at: now() };
-          match.finishedAt = now();
-          current.updatedAt = now();
-          await persistTournaments();
+          await persistTournaments().catch(() => {});
         }
       }
-    } finally {
-      tournamentWorkers.delete(tournament.id);
     }
-  })().catch(() => {});
+  }
 }
 
 async function runTournamentMatch(tournament, match) {
@@ -888,6 +951,7 @@ async function runTournamentMatch(tournament, match) {
     const aIsBlack = index % 2 === 0;
     const blackId = aIsBlack ? a.algorithmId : b.algorithmId;
     const whiteId = aIsBlack ? b.algorithmId : a.algorithmId;
+    const gameStartedAt = Date.now();
     const game = await createGame({
       mode: 'ai',
       title: `${tournament.name} · ${a.name} vs ${b.name} · 第 ${index + 1}/${tournament.gamesPerPair} 局`,
@@ -916,6 +980,7 @@ async function runTournamentMatch(tournament, match) {
       aIsBlack,
       winnerIsA: game.winner ? (game.winner === 1) === aIsBlack : null,
       moves: game.moves.length,
+      durationMs: Math.max(0, Date.now() - gameStartedAt),
       reason: game.resultReason || null,
       status: game.status
     });
@@ -2362,6 +2427,21 @@ async function handleApi(req, res, url) {
     tournament.updatedAt = now();
     await persistTournaments();
     if (action === 'resume') ensureTournamentWorker(tournament);
+    sendJson(res, 200, { tournament: publicTournament(tournament) });
+    return;
+  }
+  const tournamentParallelMatch = /^\/api\/tournaments\/([^/]+)\/parallelism$/.exec(pathname);
+  if (tournamentParallelMatch && req.method === 'POST') {
+    const tournament = getTournament(decodeURIComponent(tournamentParallelMatch[1]));
+    const body = await readJson(req);
+    const requested = Number(isObject(body) ? body.parallelism : NaN);
+    if (!Number.isInteger(requested) || requested < 1 || requested > MAX_PARALLELISM) {
+      throw new HttpError(400, 'INVALID_PARALLELISM', `并行场数必须是 1 到 ${MAX_PARALLELISM} 的整数。`);
+    }
+    tournament.parallelism = requested;
+    tournament.updatedAt = now();
+    await persistTournaments();
+    ensureTournamentWorker(tournament);
     sendJson(res, 200, { tournament: publicTournament(tournament) });
     return;
   }
