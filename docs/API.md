@@ -1077,10 +1077,10 @@ curl -OJ "$BASE/api/algorithms/algo-xxxxxxxx/source"
 | `name` | string | 赛事名称，必填，最长 120 字符 |
 | `gamesPerPair` | int | 每对算法对局数，取 `2/4/6/8/10`，缺省 2；奇数局按 A、B、A… 交替先手，因此偶数局天然黑白各半 |
 | `algorithmIds` | string[] | 至少 2 个算法 ID，重复项自动去重，按数组顺序决定对阵顺序 |
-| `parallelism` | int | 同时进行的场数，`1..4`，缺省 1；越大越快但更吃 CPU |
+| `parallelism` | int | 同时进行的场数，`1..12`，缺省 1；越大越快但更吃 CPU（每场占 2 个核心） |
 
 - 201：`{ "tournament": <Tournament> }`，此时 `status = "running"`，后台按 `parallelism` 并发开赛。
-- 400 `INVALID_NAME`、`INVALID_BODY`、`NOT_ENOUGH_ALGORITHMS`；`parallelism` 超出范围会被夹到 `1..4`
+- 400 `INVALID_NAME`、`INVALID_BODY`、`NOT_ENOUGH_ALGORITHMS`；`parallelism` 超出范围会被夹到 `1..12`
 - 404 `ALGORITHM_NOT_FOUND`
 - 409 `DUPLICATE_PARTICIPANT_NAME`：同一赛事内出现同名算法，需先重命名
 
@@ -1097,7 +1097,7 @@ curl -X POST "$BASE/api/tournaments" -H "Content-Type: application/json" \
 |---|---|
 | `status` | `running` / `paused` / `finished` |
 | `gamesPerPair` | 每对算法局数 |
-| `parallelism` | 同时进行场数（1–4） |
+| `parallelism` | 同时进行场数（1–12） |
 | `timing` | `{ parallelism, totalGames, doneGames, remainingGames, averageGameMs, etaMs }`：预计剩余时间依据已完成对局的实测平均耗时 |
 | `participants[]` | `{ id, name, algorithmId, addedAt }`；`id` 是参赛者 ID（`p-...`），不是算法 ID |
 | `standings[]` | 积分榜，见下 |
@@ -1186,7 +1186,7 @@ curl -X POST "$BASE/api/tournaments/$ID/matches/$MID/retry"
 - 200：`{ "tournament": <Tournament> }`。
 - 调高：立即补开新场次，直到达到新数量。
 - 调低：**不打断正在下的对局**，它们打完当前场次后按新数量继续。
-- 400 `INVALID_PARALLELISM`：不是 `1..4` 的整数。
+- 400 `INVALID_PARALLELISM`：不是 `1..12` 的整数。
 - 404 `TOURNAMENT_NOT_FOUND`。
 
 ```bash

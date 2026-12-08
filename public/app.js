@@ -12,6 +12,8 @@ const REASONS = {
   five_in_a_row: '五连获胜', draw: '满盘和棋', resigned: '一方认输', imported: '导入对局',
   server_restarted: '服务重启，可创建分支续弈', timeout: '超时应判负', illegal_move: '非法落子'
 };
+// 与服务端 MAX_PARALLELISM 保持一致
+const MAX_PARALLELISM = 12;
 
 const state = {
   view: 'arena', algorithms: [], history: [], game: null, cursor: 0, insightTab: 'moves',
@@ -1145,7 +1147,7 @@ function renderTournamentDetail() {
       <span>并行</span>
       <button type="button" class="step-btn" data-parallel-delta="-1" ${parallel <= 1 ? 'disabled' : ''} aria-label="减少并行场数">−</button>
       <strong>${parallel}</strong>
-      <button type="button" class="step-btn" data-parallel-delta="1" ${parallel >= 4 ? 'disabled' : ''} aria-label="增加并行场数">+</button>
+      <button type="button" class="step-btn" data-parallel-delta="1" ${parallel >= MAX_PARALLELISM ? 'disabled' : ''} aria-label="增加并行场数">+</button>
       <span>场</span>
     </div>
     <span class="stats-divider"></span>
@@ -1243,7 +1245,7 @@ async function changeTournamentParallelism(delta) {
   const tournament = state.tournament;
   if (!tournament || !delta) return;
   const current = Number(tournament.parallelism) || 1;
-  const next = Math.max(1, Math.min(4, current + delta));
+  const next = Math.max(1, Math.min(MAX_PARALLELISM, current + delta));
   if (next === current) return;
   try {
     const result = await api(`/api/tournaments/${encodeURIComponent(tournament.id)}/parallelism`, {

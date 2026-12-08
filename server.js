@@ -42,7 +42,9 @@ const RAPFI_TURN_MS = (() => {
   if (!Number.isFinite(configured) || configured < 100) return 1400;
   return Math.min(Math.round(configured), TURN_TIMEOUT_MS - 300);
 })();
-const MAX_PARALLELISM = 4;
+// 并行上限：每场占 2 个满 CPU 的引擎进程，且单手有 2 秒硬超时。
+// 12 场 = 24 个忙线程，适合 16 线程以上的机器；弱机器可在界面上随时调低。
+const MAX_PARALLELISM = 12;
 
 function normalizeParallelism(value, fallback = 1) {
   const number = Number(value);
@@ -120,11 +122,26 @@ function finiteNumber(value, fallback = 0) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+// Windows 上目标文件被杀毒/索引服务短暂占用时，rename 会返回 EPERM/EBUSY。
+// 排位赛多场并行时这类瞬时占用会被放大，重试几次即可，不要直接把整场判为异常。
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 async function atomicWrite(file, value) {
   const temporary = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const data = JSON.stringify(value, null, 2) + '\n';
   await fsp.writeFile(temporary, data, 'utf8');
-  await fsp.rename(temporary, file);
+  let lastError = null;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      await fsp.rename(temporary, file);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!RENAME_RETRY_CODES.has(error.code)) break;
+      await new Promise(resolve => setTimeout(resolve, 40 + attempt * 40));
+    }
+  }
+  await fsp.unlink(temporary).catch(() => {});
+  throw lastError;
 }
 
 function historySnapshot() {
@@ -900,7 +917,9 @@ async function runTournamentLane(tournament, state) {
         match.error = { message: error.message || String(error), at: now() };
         match.finishedAt = now();
         current.updatedAt = now();
-        await persistTournaments();
+        await persistTournaments().catch(() => {});
+        // 写入类故障时稍作退避，避免一整批对阵在瞬间连锁失败。
+        await new Promise(resolve => setTimeout(resolve, 300));
       }
     }
   } finally {
