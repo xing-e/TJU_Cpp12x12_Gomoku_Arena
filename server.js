@@ -175,6 +175,7 @@ async function loadState() {
           size: finiteNumber(item.size),
           hash: String(item.hash || ''),
           builtIn: Boolean(item.builtIn),
+          engine: isObject(item.engine) ? item.engine : undefined,
           createdAt: String(item.createdAt || now())
         });
       }
