@@ -356,6 +356,20 @@ SYNC_MISMATCH
 
 若分支中只有人类玩家，则不需要算法进程同步。导入的历史记录也不会自动恢复原算法进程，应通过创建分支续弈。
 
+### 8.1 内置引擎的例外：Rapfi
+
+`builtin-rapfi` 不是单文件 C++ 算法，而是一个独立的 Gomocup 引擎。平台在 `server.js` 的
+`RapfiSession` 中做协议翻译，因此它不受“逐手重放”限制：
+
+- `START color` → `INFO rule 0` + `START 12`，等待 `OK`（引擎加载配置可能需要数秒）。
+- 对手 `PLACE` 只记录在会话棋谱中，不转发给引擎。
+- `TURN` → `INFO timeout_turn <ms>` + `INFO time_left <ms>` + `BOARD` 全盘 + `DONE`，读回 `row,col`。
+- `END` → `END` 并结束进程。
+- 引擎输出的 `MESSAGE ...` 会被转成 `DEBUG` 事件，不参与响应匹配。
+- 初始化已有对局时直接注入棋谱，**不逐手重放**，因此从 Rapfi 对局分支不会出现 `SYNC_MISMATCH`。
+
+实现细节、构建命令与 GPL-3.0 许可见 `builtin/rapfi/README.md`。
+
 ## 9. 提交前检查清单
 
 - [ ] 棋盘是 12×12，坐标为 `row col` 且均为 `0..11`。
@@ -366,5 +380,5 @@ SYNC_MISMATCH
 - [ ] `TURN` 只输出合法空点坐标，输出后 flush，并同步更新己方内部棋盘。
 - [ ] stdout 没有多余文字；DEBUG 符合单行 16 KiB、总计 32 KiB，或改写 stderr。
 - [ ] 单手 2 秒、单方 90 秒均有安全余量，内存不超过 350 MiB。
-- [ ] 单文件源码不超过 1 MiB，能以 C++17、`-O2` 在 Linux x86_64 Docker 中独立编译。
+- [ ] 单文件源码不超过 1 MiB，能以 C++17、`-O2` 在 Linux x86_64 Docker 中独立编译（内置引擎 Rapfi 由平台桥接，不适用此条）。
 - [ ] 需要历史分支时，算法能够复现自己的历史选点；否则已理解 `SYNC_MISMATCH` 限制。

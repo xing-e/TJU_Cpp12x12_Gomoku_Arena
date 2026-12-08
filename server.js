@@ -37,8 +37,25 @@ const INITIAL = Object.freeze([
   Object.freeze({ row: 5, col: 5, color: 2 }),
   Object.freeze({ row: 6, col: 6, color: 2 })
 ]);
+const RAPFI_TURN_MS = (() => {
+  const configured = Number(process.env.RAPFI_TURN_MS);
+  if (!Number.isFinite(configured) || configured < 100) return 1400;
+  return Math.min(Math.round(configured), TURN_TIMEOUT_MS - 300);
+})();
 const BUILT_INS = [
-  { id: 'builtin-dssbrain', name: 'DSsBrain', filename: 'DSsBrain.cpp' }
+  { id: 'builtin-dssbrain', name: 'DSsBrain', filename: 'DSsBrain.cpp' },
+  {
+    id: 'builtin-rapfi',
+    name: 'Rapfi 250615',
+    filename: 'pbrain-rapfi.exe',
+    engine: {
+      dir: 'builtin/rapfi',
+      exe: 'pbrain-rapfi.exe',
+      source: 'rapfi-250615-src.zip',
+      turnMs: RAPFI_TURN_MS,
+      startTimeoutMs: 12000
+    }
+  }
 ];
 
 const games = new Map();
@@ -242,13 +259,20 @@ async function loadState() {
 }
 
 function algorithmSourcePath(algorithm) {
+  if (algorithm.engine) return path.join(ROOT, algorithm.engine.dir, algorithm.engine.source);
   return algorithm.builtIn
     ? path.join(ROOT, 'examples', algorithm.filename)
     : path.join(ALGORITHM_DIR, algorithm.id, algorithm.filename);
 }
 
 function algorithmExePath(algorithm) {
+  if (algorithm.engine) return path.join(ROOT, algorithm.engine.dir, algorithm.engine.exe);
   return path.join(ALGORITHM_DIR, algorithm.id, `algorithm${EXE_SUFFIX}`);
+}
+
+function algorithmCwd(algorithm) {
+  if (algorithm.engine) return path.join(ROOT, algorithm.engine.dir);
+  return path.dirname(algorithmExePath(algorithm));
 }
 
 function publicAlgorithm(algorithm) {
@@ -256,6 +280,8 @@ function publicAlgorithm(algorithm) {
     id: algorithm.id,
     name: algorithm.name,
     filename: algorithm.filename,
+    sourceFilename: algorithm.engine ? algorithm.engine.source : algorithm.filename,
+    engine: Boolean(algorithm.engine),
     size: algorithm.size,
     hash: algorithm.hash,
     builtIn: algorithm.builtIn,
@@ -329,6 +355,18 @@ async function runCompiler(sourcePath, exePath) {
 }
 
 async function ensureAlgorithmBuilt(algorithm) {
+  if (algorithm.engine) {
+    const exePath = algorithmExePath(algorithm);
+    let stat = null;
+    try {
+      stat = await fsp.stat(exePath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (stat && stat.isFile() && stat.size > 0) return;
+    throw new HttpError(500, 'BUILTIN_ENGINE_MISSING',
+      `内置引擎文件缺失：${algorithm.engine.dir}/${algorithm.engine.exe}，请重新解压完整发行包。`);
+  }
   const sourcePath = algorithmSourcePath(algorithm);
   const exePath = algorithmExePath(algorithm);
   try {
@@ -344,6 +382,35 @@ async function ensureBuiltIns() {
   if (builtInPromise) return builtInPromise;
   builtInPromise = (async () => {
     for (const definition of BUILT_INS) {
+      if (definition.engine) {
+        const exePath = path.join(ROOT, definition.engine.dir, definition.engine.exe);
+        let stat = null;
+        try {
+          stat = await fsp.stat(exePath);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+        if (!stat || !stat.isFile() || stat.size === 0) {
+          throw new HttpError(500, 'BUILTIN_ENGINE_MISSING',
+            `内置引擎缺少可执行文件 ${definition.engine.dir}/${definition.engine.exe}，请重新解压完整发行包。`);
+        }
+        const binary = await fsp.readFile(exePath);
+        const hash = crypto.createHash('sha256').update(binary).digest('hex');
+        let algorithm = algorithms.get(definition.id);
+        if (!algorithm) {
+          algorithm = { ...definition, size: binary.length, hash, builtIn: true, createdAt: now() };
+          algorithms.set(definition.id, algorithm);
+          await persistAlgorithms();
+        } else {
+          algorithm.engine = definition.engine;
+          if (algorithm.hash !== hash || algorithm.size !== binary.length) {
+            algorithm.hash = hash;
+            algorithm.size = binary.length;
+            await persistAlgorithms();
+          }
+        }
+        continue;
+      }
       const sourcePath = path.join(ROOT, 'examples', definition.filename);
       const source = await fsp.readFile(sourcePath);
       if (source.length > MAX_SOURCE_BYTES) {
@@ -1177,7 +1244,7 @@ class EngineSession {
     this.exitInfo = null;
     this.onExit = null;
     this.child = spawn(algorithmExePath(algorithm), [], {
-      cwd: path.dirname(algorithmExePath(algorithm)),
+      cwd: algorithmCwd(algorithm),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     });
@@ -1296,6 +1363,11 @@ class EngineSession {
     await this.write(`PLACE ${row} ${col}\n`);
   }
 
+  // 默认按协议逐手重放；引擎类会话可直接注入局面，见 RapfiSession。
+  async synchronize(moves) {
+    return synchronizeSession(this, moves);
+  }
+
   async turn() {
     const remaining = TOTAL_TIMEOUT_MS - this.totalMs;
     if (remaining <= 0) {
@@ -1345,6 +1417,148 @@ class EngineSession {
     await this.closed;
     clearTimeout(timer);
   }
+}
+
+// Rapfi 是独立引擎，说的是 Gomocup 协议；这一层把课程协议翻译过去。
+// 参考 builtin/rapfi/README.md 与随包的 rapfi_12x12.py。
+const RAPFI_MATCH_BUDGET_MS = 88500;
+
+class RapfiSession extends EngineSession {
+  constructor(algorithm, game, color) {
+    super(algorithm, game, color);
+    this.engine = algorithm.engine || {};
+    this.turnMs = Math.max(100, Math.min(Number(this.engine.turnMs) || RAPFI_TURN_MS, TURN_TIMEOUT_MS - 300));
+    this.history = INITIAL.map(item => ({ row: item.row, col: item.col, color: item.color }));
+  }
+
+  receiveLine(raw) {
+    const line = raw.trim();
+    if (!line) return;
+    if (/^MESSAGE(?:\s|$)/i.test(line)) {
+      this.game.events.push({
+        type: 'algorithmDebug',
+        color: this.color,
+        message: line.replace(/^MESSAGE\s?/i, ''),
+        at: now()
+      });
+      return;
+    }
+    super.receiveLine(line);
+  }
+
+  async start() {
+    const timeout = Math.max(1000, Number(this.engine.startTimeoutMs) || 12000);
+    const deadline = Date.now() + timeout;
+    try {
+      await this.write('INFO rule 0\nSTART 12\n');
+      for (;;) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new EngineError('START_TIMEOUT', `Rapfi 启动握手超过 ${Math.round(timeout / 1000)} 秒。`, { session: this });
+        }
+        const line = await this.nextLine(remaining);
+        if (line === 'OK') return;
+        if (/^INFO(?:\s|$)/i.test(line)) continue;
+        throw new EngineError('PROTOCOL_ERROR', `Rapfi 启动应返回 OK，实际返回：${line}`, { session: this });
+      }
+    } catch (error) {
+      if (error.code === 'PROTOCOL_TIMEOUT') {
+        error.code = 'START_TIMEOUT';
+        error.message = 'Rapfi 启动握手超时。';
+      }
+      error.session = this;
+      throw error;
+    }
+  }
+
+  async place(row, col) {
+    this.history.push({ row, col, color: otherColor(this.color) });
+  }
+
+  // 引擎接受整盘 BOARD，因此直接从历史注入局面，
+  // 不必逐手重放（重放时迭代加深的停止时机会漂移，容易误判为 SYNC_MISMATCH）。
+  async synchronize(moves) {
+    this.history = INITIAL.map(item => ({ row: item.row, col: item.col, color: item.color }));
+    for (const move of moves) {
+      this.history.push({ row: move.row, col: move.col, color: move.color });
+    }
+    return 0;
+  }
+
+  boardCommand() {
+    const lines = ['BOARD'];
+    for (const stone of this.history) {
+      lines.push(`${stone.row},${stone.col},${stone.color === this.color ? 1 : 2}`);
+    }
+    lines.push('DONE');
+    return `${lines.join('\n')}\n`;
+  }
+
+  async turn() {
+    const remaining = TOTAL_TIMEOUT_MS - this.totalMs;
+    if (remaining <= 0) {
+      throw new EngineError('TOTAL_TIMEOUT', '算法总耗时已超过 90 秒。', { session: this });
+    }
+    const matchLeft = Math.max(50, Math.min(RAPFI_MATCH_BUDGET_MS - this.totalMs, remaining));
+    const waitTimeout = Math.max(500, Math.min(TURN_TIMEOUT_MS - 80, remaining + 500));
+    const started = Date.now();
+    let line;
+    try {
+      line = await this.request(
+        `INFO timeout_turn ${this.turnMs}\nINFO time_left ${Math.round(matchLeft)}\n${this.boardCommand()}`,
+        waitTimeout
+      );
+    } catch (error) {
+      const elapsed = Date.now() - started;
+      this.totalMs += elapsed;
+      this.maxElapsedMs = Math.max(this.maxElapsedMs, elapsed);
+      if (error.code === 'PROTOCOL_TIMEOUT') {
+        error.code = waitTimeout < TURN_TIMEOUT_MS ? 'TOTAL_TIMEOUT' : 'TURN_TIMEOUT';
+        error.message = waitTimeout < TURN_TIMEOUT_MS
+          ? '算法总耗时超过 90 秒。'
+          : `Rapfi 单手提子超过 ${Math.round(waitTimeout)} ms。`;
+      }
+      error.session = this;
+      error.elapsedMs = elapsed;
+      throw error;
+    }
+    const elapsedMs = Date.now() - started;
+    this.totalMs += elapsedMs;
+    this.maxElapsedMs = Math.max(this.maxElapsedMs, elapsedMs);
+    const match = /^(\d+)\s*,\s*(\d+)$/.exec(line);
+    if (!match) {
+      throw new EngineError('PROTOCOL_ERROR', `Rapfi 应返回 row,col，实际返回：${line}`, { session: this, elapsedMs });
+    }
+    const row = Number(match[1]);
+    const col = Number(match[2]);
+    if (!(row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE)) {
+      throw new EngineError('PROTOCOL_ERROR', `Rapfi 返回越界坐标 ${row},${col}。`, { session: this, elapsedMs });
+    }
+    if (elapsedMs > TURN_TIMEOUT_MS) {
+      throw new EngineError('TURN_TIMEOUT', `单手耗时 ${elapsedMs} ms，超过 2 秒。`, { session: this, elapsedMs });
+    }
+    if (this.totalMs > TOTAL_TIMEOUT_MS) {
+      throw new EngineError('TOTAL_TIMEOUT', `算法总耗时 ${this.totalMs} ms，超过 90 秒。`, { session: this, elapsedMs });
+    }
+    this.history.push({ row, col, color: this.color });
+    return { row, col, elapsedMs, totalMs: this.totalMs };
+  }
+
+  async close() {
+    if (this.exited) return;
+    this.closing = true;
+    this.rejectWaiters(new EngineError('ENGINE_CLOSED', '算法会话已关闭。', { session: this }));
+    try {
+      if (this.child.stdin.writable) this.child.stdin.end('END\n');
+    } catch {}
+    const timer = setTimeout(() => killProcessTree(this.child), 500);
+    await this.closed;
+    clearTimeout(timer);
+  }
+}
+
+function createEngineSession(algorithm, game, color) {
+  return algorithm.engine ? new RapfiSession(algorithm, game, color) : new EngineSession(algorithm, game, color);
 }
 
 async function synchronizeSession(session, moves) {
@@ -1426,10 +1640,10 @@ async function createGame(options) {
       if (player.type !== 'algorithm') continue;
       initializingColor = color;
       const algorithm = algorithms.get(player.algorithmId);
-      session = new EngineSession(algorithm, game, color);
+      session = createEngineSession(algorithm, game, color);
       runtime.controllers[color] = session;
       await session.start();
-      const syncElapsed = await synchronizeSession(session, game.moves);
+      const syncElapsed = await session.synchronize(game.moves);
       syncSessionStats(game, color, session);
       game.events.push({ type: 'algorithmReady', color, algorithmId: algorithm.id, syncElapsedMs: syncElapsed, at: now() });
     }
@@ -2162,11 +2376,13 @@ async function handleApi(req, res, url) {
     if (!algorithm) throw new HttpError(404, 'ALGORITHM_NOT_FOUND', '未找到该算法。');
     const file = algorithmSourcePath(algorithm);
     const content = await fsp.readFile(file);
-    const downloadName = `${algorithm.name}-${algorithm.filename}`.replace(/[\\/:*?"<>|]/g, '_');
+    const isZip = file.toLowerCase().endsWith('.zip');
+    const sourceName = algorithm.engine ? algorithm.engine.source : algorithm.filename;
+    const downloadName = `${algorithm.name}-${sourceName}`.replace(/[\\/:*?"<>|]/g, '_');
     res.writeHead(200, {
-      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Type': isZip ? 'application/zip' : 'text/plain; charset=utf-8',
       'Content-Length': content.length,
-      'Content-Disposition': `attachment; filename="algorithm-${algorithm.id}.cpp"; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
+      'Content-Disposition': `attachment; filename="algorithm-${algorithm.id}${isZip ? '.zip' : '.cpp'}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
       'Cache-Control': 'no-store'
     });
     res.end(content);

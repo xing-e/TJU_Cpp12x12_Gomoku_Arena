@@ -3,7 +3,7 @@
   <h1>Tongji C++ 12×12 五子棋算法对战台</h1>
   <p>面向 C++ 五子棋课程作业的可视化实验平台：真实编译、实时对局、算法排位赛、逐手复盘、残局分支。</p>
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-1.3.4-24594a?style=flat-square" />
+    <img alt="Version" src="https://img.shields.io/badge/version-1.4.0-24594a?style=flat-square" />
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-24594a?style=flat-square" />
     <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-24594a?style=flat-square" />
     <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-17-c6a96b?style=flat-square" />
@@ -26,7 +26,7 @@
 
 本项目是 **同济大学（Tongji University）2026 五子棋程序设计大项目** 的本地算法对战与调试工具。它不替代在线评测，而是把 `stdin/stdout` 大脑程序的每一步变成可观察、可回放、可分支的实验。
 
-项目内置一份可运行的 C++17 算法 **DSsBrain**，同时支持导入任意符合协议的单文件 C++ 算法。服务端在本机调用 `g++` 真实编译并启动独立算法进程，不伪造落子结果。
+项目内置两份可直接使用的算法：课程参考实现 **DSsBrain**（单文件 C++17），以及 GPL-3.0 开源引擎 **Rapfi 250615**（12×12 经典估值）。同时支持导入任意符合协议的单文件 C++ 算法。服务端在本机调用 `g++` 真实编译并启动独立算法进程，不伪造落子结果。
 
 除了单局对战，它还能把多个算法放进同一场**循环赛排位**：两两对阵、黑白各半、胜 3 平 1 负 0，用来回答“新版到底强了多少”这个问题。
 
@@ -38,7 +38,7 @@
 - **可读归档**：历史页可按关键词、模式、结果与参与算法叠加筛选；“导出下列对局”生成缩进排版的 JSON，含对局编号、黑白方算法名称与逐手 `BLACK/WHITE r c` 记录，可直接回导。
 - **按筛选清理**：“删除下列对局”可批量删除当前列表命中的记录，删除前自动在 `data/backups/` 生成完整备份。
 - **算法学习页**：六节 C++ 教学，从棋盘表示、评估函数、α-β 剪枝、Zobrist 置换表，到接入本平台的协议细节；代码可一键复制。
-- **算法库管理**：导入时可为算法命名；每个算法都能一键下载源码副本；本地导入的算法可删除，内置 DSsBrain 受保护。
+- **算法库管理**：导入时可为算法命名；每个算法都能一键下载源码副本；本地导入的算法可删除，两个内置算法（DSsBrain、Rapfi）受保护。
 - **从任意手分支**：保留原局，替换算法或改为人机，再开一局。
 - **本地持久化**：对局自动保存并分配编号（`G0001` 起），可导出可读 JSON、导入日志、删除记录。
 
@@ -49,10 +49,10 @@
 ### 方式一：Windows 一键启动（推荐）
 
 1. 安装 [Node.js 22+](https://nodejs.org/) 与 MinGW-w64 `g++`，确保 `node`、`g++` 均可用。
-2. 到 [Releases](https://github.com/xing-e/Tongji_Cpp12x12_Gomoku_Arena/releases/latest) 下载 **`Tongji_Gomoku_Arena_Windows.zip`**（约 4 MB，含启动器、服务端、网页与内置算法），解压到任意目录。
+2. 到 [Releases](https://github.com/xing-e/Tongji_Cpp12x12_Gomoku_Arena/releases/latest) 下载 **`Tongji_Gomoku_Arena_Windows.zip`**（约 9 MB，含启动器、服务端、网页与两个内置算法），解压到任意目录。
 3. 双击解压目录中的 **`GomokuArena.exe`**。
 
-> **不要只下载 `GomokuArena.exe`。** 它只是一个启动器，需要读取同目录的 `server.js`、`public/`、`examples/` 才能工作；单独移动会提示“未找到 server.js”。源码方式可 `git clone` 整个仓库，等效于压缩包内容。
+> **不要只下载 `GomokuArena.exe`。** 它只是一个启动器，需要读取同目录的 `server.js`、`public/`、`examples/`、`builtin/` 才能工作；单独移动会提示“未找到 server.js”。源码方式可 `git clone` 整个仓库，等效于压缩包内容。
 
 启动器会：
 
@@ -63,7 +63,7 @@
 
 > 如果你之前解压过旧版本（例如 `Downloads\TJU_Gomoku_Arena_Windows`），那个目录里的服务可能还占着 `4173`。此时新版会自动开到 `4174`，浏览器地址栏会显示真实端口。想彻底清理：任务管理器（以管理员身份打开）结束占用 4173 的 `node.exe`，之后新版就会回到 `4173`。
 
-首次打开算法页时会自动编译 `examples/DSsBrain.cpp`，可能需要数秒。
+首次打开算法页时会自动编译 `examples/DSsBrain.cpp`，可能需要数秒；`Rapfi 250615` 是预编译引擎，无需编译即可使用。
 
 ### 首次运行：SmartScreen 提示
 
@@ -111,7 +111,7 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 
 1. 在“对局工作台”选择“人机对局”。
 2. 选择执黑或执白。
-3. 算法方默认使用内置 DSsBrain，也可以导入自己的 `.cpp`。
+3. 算法方默认使用内置 DSsBrain，也可以换成 Rapfi 或导入自己的 `.cpp`。
 4. 点击棋盘落子；算法应手后会显示坐标、单手耗时和累计耗时。
 
 ### 双人对局
@@ -148,7 +148,7 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 - 编译时限为 **3 分钟（180 秒）**，超时会终止编译器进程树并返回 `COMPILE_TIMEOUT`。
 - 导入前会弹出命名窗口，名称用于算法库、对局记录、排位赛积分榜与导出文件；原始文件名会保留，卡片右侧的下载按钮可取回源码副本（`GET /api/algorithms/:id/source`）。
 - 同一场排位赛内不允许出现两个同名算法，重名时请先在上传阶段命名区分。
-- 算法库卡片右侧提供删除按钮；内置 DSsBrain 不可删除，正在对局中使用的算法需先结束对局。
+- 算法库卡片右侧提供删除按钮；两个内置算法不可删除，正在对局中使用的算法需先结束对局。
 - 算法必须实现 `START / PLACE / TURN / END` 协议，详见 [通信协议](docs/PROTOCOL.md)。
 
 ### 残局、日志与复盘
@@ -198,7 +198,7 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 | `runtime/algorithms/` | 上传源码与编译产物 | 否 |
 | `runtime/server.log` | 启动器服务日志 | 否 |
 
-当前仓库发布状态为**空历史、仅内置 DSsBrain**。删除 `data/` 或 `runtime/` 后重新启动，内置算法会自动恢复。
+当前仓库发布状态为**空历史、仅两个内置算法（DSsBrain、Rapfi 250615）**。删除 `data/` 或 `runtime/` 后重新启动，内置算法会自动恢复。
 
 ## 内置算法 DSsBrain
 
@@ -210,6 +210,17 @@ GitHub Pages 无法运行本项目，因为对局服务需要本机 Node.js、�
 - 支持固定初始四子、黑白双方及协议复用。
 
 该文件保持原样，不通过网页“导入算法”入口改写。若要修改算法，请复制一份后导入，便于版本对比和历史回溯。
+
+## 内置算法 Rapfi 250615
+
+除 DSsBrain 外，平台还内置了开源五子棋引擎 **Rapfi 250615**，开箱即可用于人机、算法对局与排位赛。
+
+- 位置：`builtin/rapfi/`，含 `pbrain-rapfi.exe`（MinGW-w64 构建的 SSE 版本）、12×12 配置、经典估值参数、GPL-3.0 源码包与许可全文。
+- 算法库中标记为 **「内置引擎」**，不可删除；源码按钮下载的是完整上游源码包（181 个文件），不是单文件 `.cpp`。
+- 平台通过桥接层把课程协议翻译成 Rapfi 的 Gomocup 协议：`START <方>` → `INFO rule 0` + `START 12`，`TURN` → `BOARD` 全盘 + `DONE`，`END` → 结束进程。引擎输出的 `MESSAGE ...` 会转成复盘中可见的 `DEBUG` 事件。
+- 每手思考时间默认 **1400 ms**（可用环境变量 `RAPFI_TURN_MS` 调整，上限 1700 ms），并随 `INFO time_left` 递减，保证单方总耗时不超过课程的 90 秒限制。
+- 因为引擎接受整盘局面，从历史对局分支时会直接注入棋谱、不逐手重放，避免搜索时间抖动导致的 `SYNC_MISMATCH`。
+- 许可与来源：上游 <https://github.com/dhbloo/rapfi>，提交 `1be1551`，**GPL-3.0**；详见 [builtin/rapfi/README.md](builtin/rapfi/README.md)。
 
 ## C++ 通信协议摘要
 
@@ -311,7 +322,8 @@ curl -X POST "http://127.0.0.1:4173/api/tournaments" \
 ├─ 启动对战台.bat             # 免 exe 的启动方式（双击即等同 npm start）
 ├─ server.js                 # Node.js 服务：静态资源、对局、编译、持久化
 ├─ public/                   # 原生 HTML/CSS/JS 界面（app.js + learn.js 课程内容）
-├─ examples/DSsBrain.cpp     # 唯一内置算法
+├─ examples/DSsBrain.cpp     # 内置算法：课程参考实现（单文件源码）
+├─ builtin/rapfi/            # 内置算法：Rapfi 250615 引擎、配置、GPL 源码包
 ├─ assets/                   # SVG/PNG/ICO 图标源与成品
 ├─ launcher/                 # 启动器 C++ 源码、资源文件、构建与图标脚本
 ├─ docs/
@@ -387,6 +399,7 @@ npm start       # 启动本地服务
 发布前已验证：
 
 - DSsBrain 使用 `g++ -O2 -std=c++17` 编译成功。
+- Rapfi 内置引擎通过验证：算法库显示「内置引擎」、执黑/执白各跑完整对局、分支续弈可从注入的局面继续、源码按钮下载 GPL 源码包（181 个文件）。
 - 人机对局与双算法对局均产生真实算法进程和合法落子。
 - 双人对局完成 9 手黑白交替、五连判胜、认输与分支续弈验证。
 - 3 分钟编译时限生效，超时会终止编译进程并清理失败目录。
@@ -402,7 +415,7 @@ npm start       # 启动本地服务
 - 算法学习页通过验证：六节切换、关键词过滤、代码复制与 `#learn&lesson=...` 深链均正常，α-β 示意图在 1440px 与 760px 下都不溢出。
 - 积分榜与对阵明细的算法名可点击筛选，只显示该算法在本赛事的对局，可一键恢复全部。
 - 算法命名与源码下载通过验证：导入时命名、重名拒绝、`GET /api/algorithms/:id/source` 可取回与上传一致的源码。
-- 发布包不包含任何本机历史对局，算法库仅保留 `builtin-dssbrain`。
+- 发布包不包含任何本机历史对局，算法库仅保留 `builtin-dssbrain` 与 `builtin-rapfi`。
 - Windows 启动器能启动服务、通过健康检查并打开网页；当 4173 被旧副本占用时自动改开其它空闲端口，不会打开旧界面。
 - 浏览器标签页图标（`public/favicon.svg`、`favicon.ico`、`apple-touch-icon.png`）与启动器图标同一套品牌标识，`/favicon.*` 均返回 200 与正确 MIME。
 - 页面无 JavaScript 语法错误。
@@ -411,6 +424,7 @@ npm start       # 启动本地服务
 
 - 课程作业与评测资料归同济大学课程组所有。
 - DSsBrain 由项目作者提供并保留在 `examples/DSsBrain.cpp`。
+- Rapfi 250615 版权归其作者所有，按 **GPL-3.0** 分发；完整源码与许可见 `builtin/rapfi/`（`rapfi-250615-src.zip`、`COPYING.txt`）。
 - 上游黑白棋项目及资料归其原作者所有。
 - 本项目未附开源许可证；未经允许，请勿将本项目整体作为他人课程作业提交。
 - 本项目开发过程中使用了 AI 辅助。若按 2026 作业要求提交 AI 生成代码，请自行保留并提交与 AI 的聊天记录，并遵守课程的学术诚信规定。

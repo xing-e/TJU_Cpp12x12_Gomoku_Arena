@@ -713,10 +713,10 @@ async function deleteAlgorithm(id) {
 
 function renderAlgorithms() {
   $('#algorithm-grid').innerHTML = state.algorithms.length ? state.algorithms.map(item => `<article class="algorithm-card">
-    <div class="algorithm-card-top"><span class="algorithm-icon">${icon('code')}</span><span class="version-tag">${item.builtIn ? '内置测试版' : '本地导入'}</span></div>
+    <div class="algorithm-card-top"><span class="algorithm-icon">${icon('code')}</span><span class="version-tag">${item.engine ? '内置引擎' : item.builtIn ? '内置测试版' : '本地导入'}</span></div>
     <h3>${escapeHtml(item.name)}</h3><div class="algorithm-filename">${escapeHtml(item.filename)}</div>
-    <div class="algorithm-meta"><div><small>源码大小</small><strong>${formatBytes(item.size)}</strong></div><div><small>SHA-256</small><strong>${escapeHtml(item.hash.slice(0, 12))}</strong></div><div><small>导入日期</small><strong>${formatDate(item.createdAt, false)}</strong></div></div>
-    <div class="algorithm-card-actions"><button class="button button-outline button-small" data-test-algo="${escapeHtml(item.id)}">${icon('play')}人机测试</button><button class="button button-ghost button-small" data-match-algo="${escapeHtml(item.id)}">参与算法对局</button><button class="icon-button algorithm-download" data-source-algo="${escapeHtml(item.id)}" title="下载源码 ${escapeHtml(item.filename)}" aria-label="下载 ${escapeHtml(item.name)} 源码">${icon('download')}</button><button class="icon-button algorithm-delete" data-delete-algo="${escapeHtml(item.id)}" ${item.builtIn ? 'disabled title="内置算法不可删除"' : 'title="删除此算法"'} aria-label="删除算法 ${escapeHtml(item.name)}">${icon('trash')}</button></div>
+    <div class="algorithm-meta"><div><small>${item.engine ? '引擎大小' : '源码大小'}</small><strong>${formatBytes(item.size)}</strong></div><div><small>SHA-256</small><strong>${escapeHtml(item.hash.slice(0, 12))}</strong></div><div><small>导入日期</small><strong>${formatDate(item.createdAt, false)}</strong></div></div>
+    <div class="algorithm-card-actions"><button class="button button-outline button-small" data-test-algo="${escapeHtml(item.id)}">${icon('play')}人机测试</button><button class="button button-ghost button-small" data-match-algo="${escapeHtml(item.id)}">参与算法对局</button><button class="icon-button algorithm-download" data-source-algo="${escapeHtml(item.id)}" title="下载源码 ${escapeHtml(item.sourceFilename || item.filename)}" aria-label="下载 ${escapeHtml(item.name)} 源码">${icon('download')}</button><button class="icon-button algorithm-delete" data-delete-algo="${escapeHtml(item.id)}" ${item.builtIn ? 'disabled title="内置算法不可删除"' : 'title="删除此算法"'} aria-label="删除算法 ${escapeHtml(item.name)}">${icon('trash')}</button></div>
   </article>`).join('') : '<div class="empty-history"><h3>正在准备内置算法</h3><p>首次启动需要编译 DSsBrain C++ 源码。</p></div>';
 }
 

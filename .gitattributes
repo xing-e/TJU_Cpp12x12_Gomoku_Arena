@@ -13,3 +13,6 @@
 *.pdf binary
 *.bat text eol=crlf
 *.svg text eol=lf
+*.zip binary
+*.bin binary
+*.toml text eol=lf

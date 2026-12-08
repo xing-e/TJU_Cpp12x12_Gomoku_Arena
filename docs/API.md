@@ -324,7 +324,14 @@ curl "$BASE/api/health"
 
 ### 5.1 `GET /api/algorithms`
 
-返回算法数组，并在响应前确保内置 `DSsBrain` 已登记且可编译。首次调用可能触发编译；内置源码变化或二进制缺失时会重新编译。
+返回算法数组，并在响应前确保内置算法已登记：`DSsBrain` 首次调用会触发编译，`Rapfi 250615` 为预编译引擎、只校验文件是否存在。内置源码或二进制变化时会重新登记。
+
+内置算法共两个：
+
+| id | 名称 | 形态 |
+|---|---|---|
+| `builtin-dssbrain` | DSsBrain | 单文件 C++ 源码，`g++ -O2 -std=c++17` 编译 |
+| `builtin-rapfi` | Rapfi 250615 | 预编译引擎（`builtin/rapfi/pbrain-rapfi.exe`），由服务端桥接 Gomocup 协议 |
 
 响应 200：
 
@@ -335,7 +342,20 @@ curl "$BASE/api/health"
       "id": "builtin-dssbrain",
       "name": "DSsBrain",
       "filename": "DSsBrain.cpp",
+      "sourceFilename": "DSsBrain.cpp",
+      "engine": false,
       "size": 22000,
+      "hash": "...",
+      "builtIn": true,
+      "createdAt": "..."
+    },
+    {
+      "id": "builtin-rapfi",
+      "name": "Rapfi 250615",
+      "filename": "pbrain-rapfi.exe",
+      "sourceFilename": "rapfi-250615-src.zip",
+      "engine": true,
+      "size": 4848551,
       "hash": "...",
       "builtIn": true,
       "createdAt": "..."
@@ -343,6 +363,12 @@ curl "$BASE/api/health"
   ]
 }
 ```
+
+| 字段 | 说明 |
+|---|---|
+| `filename` | 实际运行/保存的文件名；内置引擎是 `pbrain-rapfi.exe` |
+| `sourceFilename` | 源码下载得到的文件名；内置引擎是 GPL 源码包 `rapfi-250615-src.zip` |
+| `engine` | `true` 表示内置引擎（非单文件编译产物），删除与源码行为都不同 |
 
 数组按内部插入顺序返回，不承诺按名称排序。
 
@@ -1004,9 +1030,13 @@ curl -X DELETE "$BASE/api/games/$GAME_ID"
 
 ### 12.1 `GET /api/algorithms/:id/source`
 
-下载该算法的源码副本：内置算法取 `examples/<filename>`，导入算法取 `runtime/algorithms/<id>/<filename>`。
+下载该算法的源码副本：
 
-- 成功：200，`Content-Type: text/plain; charset=utf-8`，`Content-Disposition: attachment`，`filename*` 为 `<算法名>-<原始文件名>`。
+- `DSsBrain` 取 `examples/DSsBrain.cpp`；
+- 导入算法取 `runtime/algorithms/<id>/<filename>`；
+- `Rapfi 250615` 取 `builtin/rapfi/rapfi-250615-src.zip`（GPL-3.0 对应源码）。
+
+- 成功：200；单文件源码为 `Content-Type: text/plain; charset=utf-8`，源码包为 `application/zip`；`Content-Disposition: attachment`，`filename*` 为 `<算法名>-<源码文件名>`。
 - 404 `ALGORITHM_NOT_FOUND`：算法不存在。
 
 ```bash
